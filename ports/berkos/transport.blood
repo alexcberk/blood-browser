@@ -1,5 +1,9 @@
 namespace net
 
+// Reserve a separate allowance for the status line and response fields.
+pub const PORT_BODY_BYTES: u64 = 12_582_912
+pub const PORT_REPLY_BYTES: u64 = PORT_BODY_BYTES + 65_536
+
 // This endpoint lives in the outer display loop. The script engine receives
 // just the normal page handle and never a socket or a network capability.
 pub linear struct WebPort {
@@ -17,7 +21,7 @@ pub fn live() -> (Handle,WebPort) needs {
     let result = try io_open(Config {
         allow_private: false, allow_file: false, insecure: false
         timeout_ms: 22000, max_time_ms: 45000, max_redirects: 10
-        max_body: 6291456, cache_bytes: 8388608, http2: false
+        max_body: PORT_BODY_BYTES, cache_bytes: 8388608, http2: false
     },sink,boot)
     sink.release()
     let b = boot.try_recv()
@@ -49,7 +53,7 @@ pub fn close_port(move p: WebPort) needs { std.sys.Fs, std.sys.Net, std.sys.Poll
 }
 
 
-pub struct Transfer { pub id: u64, pub url: str, pub method: str, pub accept: str }
+pub struct Transfer { pub id: u64, pub url: str, pub method: str, pub accept: str, pub origin: str }
 
 /// Keep the native request and response machinery, replacing only connection
 /// dispatch. The host returns exactly one hop per exchange, even on redirects.
@@ -80,9 +84,13 @@ pub fn WebPort.turn(mut p: WebPort) -> Vec<Transfer> needs {
             }
             let fields = p.io.job_headers(ji,false)
             let accept = header_get(fields,"accept") ?? "*/*"
+            let origin = header_get(fields,"origin") ?? ""
             p.io.jobs[ji].phase = .Sent
             p.io.jobs[ji].sent_ns = p.io.now
-            out.push(Transfer { id: p.io.jobs[ji].id.raw, url: p.io.jobs[ji].url.text.clone(), method, accept: net.own(accept) })
+            out.push(Transfer {
+                id: p.io.jobs[ji].id.raw, url: p.io.jobs[ji].url.text.clone(), method,
+                accept: net.own(accept), origin: net.own(origin)
+            })
         }
     }
     out

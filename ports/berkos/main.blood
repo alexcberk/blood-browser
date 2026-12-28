@@ -3,7 +3,7 @@ namespace berkweb
 
 priv extern service Display {
     fn frame(pixels: [u8], w: u32, h: u32, mut event: [i32], mut text: [u8], reading: [u8], url: [u8], title: [u8], status: u32) -> u32 = "berkos_frame"
-    fn fetch(id: u64, url: [u8], method: [u8], accept: [u8]) = "berkos_fetch"
+    fn fetch(id: u64, url: [u8], method: [u8], accept: [u8], origin: [u8]) = "berkos_fetch"
     fn received(mut bytes: [u8], mut meta: [u64]) -> u32 = "berkos_received"
 }
 
@@ -48,7 +48,7 @@ priv fn render(address: [u8], font: [u8], w: i32, h: i32) -> u32 needs {
     defer page.close()
     let event = [0i32; 4]
     let name = [0u8; 32]
-    let bytes = Vec.filled(6356992,0u8)
+    let bytes = Vec.filled(net.PORT_REPLY_BYTES,0u8)
     let meta = [0u64; 2]
     let idle = false
     loop {
@@ -59,7 +59,8 @@ priv fn render(address: [u8], font: [u8], w: i32, h: i32) -> u32 needs {
             port.answer(meta[0], bytes.view_range(0,meta[1]), status)
         }
         for transfer in port.turn() {
-            Display.fetch(transfer.id, std.bytes.of_str(transfer.url), std.bytes.of_str(transfer.method), std.bytes.of_str(transfer.accept))
+            Display.fetch(transfer.id, std.bytes.of_str(transfer.url), std.bytes.of_str(transfer.method),
+                std.bytes.of_str(transfer.accept), std.bytes.of_str(transfer.origin))
         }
         let until = web.deadline_in(8)
         for _ in 0..96 {

@@ -8,9 +8,12 @@ import {networkInterfaces} from 'node:os'
 import {once} from 'node:events'
 import ipaddr from './ipaddr.cjs'
 
-const maxBody = 6 * 1024 * 1024
+const maxBody = 12 * 1024 * 1024
 const maxInput = 16384
-const budget = 48 * 1024 * 1024
+const minute = 60000
+const requestsPerMinute = 180
+const bytesPerMinute = 48 * 1024 * 1024
+const burstMinutes = 2
 const clients = new Map()
 let active = 0
 
@@ -19,17 +22,23 @@ class Refusal extends Error {
 }
 
 function reserve(key) {
-  const now = Date.now()
+  const now = performance.now()
   for (const [id, client] of clients) {
-    if (!client.active && client.until <= now) clients.delete(id)
+    if (!client.active && now - client.updated >= burstMinutes * minute) clients.delete(id)
   }
   if (!clients.has(key)) {
     if (clients.size >= 512) throw new Refusal(429)
-    clients.set(key, {active:0, requests:0, bytes:0, until:now+60000})
+    clients.set(key, {active:0, requests:0, bytes:0, updated:now})
   }
   const client = clients.get(key)
-  if (client.until <= now) Object.assign(client, {requests:0, bytes:0, until:now+60000})
-  if (active >= 12 || client.active >= 6 || client.requests >= 180 || client.bytes >= budget)
+  // Two page loads can arrive back to back. Only requests get the
+  // larger burst. Refill both allowances at their sustained rates.
+  const elapsed = (now - client.updated) / minute
+  client.requests = Math.max(0, client.requests - elapsed * requestsPerMinute)
+  client.bytes = Math.max(0, client.bytes - elapsed * bytesPerMinute)
+  client.updated = now
+  if (active >= 12 || client.active >= 6 ||
+      client.requests + 1 > burstMinutes * requestsPerMinute || client.bytes >= bytesPerMinute)
     throw new Refusal(429)
   active++
   client.active++
@@ -84,14 +93,22 @@ async function readRequest(request) {
     parts.push(chunk)
   }
   try {
-    const {url:href, method, accept} = JSON.parse(Buffer.concat(parts))
+    const {url:href, method, accept, origin:pageOrigin = ''} = JSON.parse(Buffer.concat(parts))
     if (typeof href !== 'string' || href.length > 8192 || !['HEAD','GET'].includes(method) ||
         typeof accept !== 'string' || !/^[\x20-\x7e]{1,512}$/.test(accept)) throw new Refusal(403)
     const url = new URL(href)
     if (!['https:','http:'].includes(url.protocol) || url.port || url.username || url.password)
       throw new Refusal(403)
+    // Only the serialized origin chosen by Blood travels on CORS requests.
+    // The outer page's Origin, its cookies and its other headers stay here.
+    if (typeof pageOrigin !== 'string' || pageOrigin.length > 512) throw new Refusal(403)
+    if (pageOrigin && pageOrigin !== 'null') {
+      const page = new URL(pageOrigin)
+      if (!['https:','http:'].includes(page.protocol) || page.port || page.origin !== pageOrigin)
+        throw new Refusal(403)
+    }
     url.hash = ''
-    return {url,method,accept}
+    return {url,method,accept,pageOrigin}
   } catch { throw new Refusal(403) }
 }
 
@@ -123,7 +140,7 @@ export async function transport(request, response) {
   try {
     const ip = request.headers['cf-connecting-ip']
     client = reserve(isIP(ip) ? ip : request.socket.remoteAddress)
-    const {url,method,accept} = await readRequest(request)
+    const {url,method,accept,pageOrigin} = await readRequest(request)
     const address = await resolvePublic(url,signal)
     signal.throwIfAborted()
     const family = isIP(address)
@@ -133,7 +150,7 @@ export async function transport(request, response) {
     outgoing = protocol.request(url, {
       agent:false, family, autoSelectFamily:false, signal, method, maxHeaderSize:49152,
       lookup(_host,_options,done) { done(null,address,family) },
-      headers:{'User-Agent':'BloodBrowser/0.1.12 (BerkOS)',Accept:accept,
+      headers:{'User-Agent':'BloodBrowser/0.1.12 (BerkOS)',Accept:accept,...(pageOrigin && {Origin:pageOrigin}),
         'Accept-Language':'en-US,en;q=0.9','Accept-Encoding':'identity',Connection:'close'}
     })
     outgoing.on('error',()=>{})
@@ -146,7 +163,7 @@ export async function transport(request, response) {
     for await (const chunk of input) {
       size += chunk.length
       client.bytes += chunk.length
-      if (size > maxBody || client.bytes > budget) throw new Refusal(413)
+      if (size > maxBody || client.bytes > bytesPerMinute) throw new Refusal(413)
       if (!response.write(chunk)) await once(response,'drain',{signal})
     }
     if (!input.complete) throw new Refusal(502)

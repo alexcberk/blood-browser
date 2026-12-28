@@ -7,4 +7,5 @@ for arg in "$@"; do
   if [[ $arg == stack-size=* ]]; then arg=stack-size=16777216; fi
   args+=("$arg")
 done
-exec "${WASM_LINKER:?}" "${args[@]}" --max-memory=536870912
+# The JS heap, parser, renderer and temporary buffers share one memory.
+exec "${WASM_LINKER:?}" "${args[@]}" --max-memory=805306368

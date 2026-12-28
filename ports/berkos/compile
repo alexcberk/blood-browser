@@ -49,4 +49,7 @@ timeout -k 2 10 node --input-type=module -e '
       throw Error("Unexpected engine import " + name)
   }
   if (expected.size) throw Error("Missing engine imports " + [...expected])
+  const exports = WebAssembly.Module.exports(module)
+  if (!exports.some(entry => entry.name === "__blood_last_trap_ptr" && entry.kind === "function"))
+    throw Error("Missing Blood trap record")
 '

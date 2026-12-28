@@ -27,16 +27,19 @@ timeout -k 2 50 node ports/berkos/render.mjs https://two.alexcberk.com/guest/sou
 The [command-line host](render.mjs) accepts a URL and prints the status,
 title, pixel buffer size and reading text. Its temporary HTTP device only
 listens on loopback. Use the external deadline even for the example.
-The reference `out/berkos/browser.wasm` built on macOS arm64 is 17,451,008
-bytes, SHA-256 `1d3f0057d11e00ccb6222459de2879c6b8cd96ae5f83ae1cb6e3ad8744a16092`.
+The reference `out/berkos/browser.wasm` built on macOS arm64 is 17,451,517
+bytes, SHA-256 `01fec83e09d34b5052393ce0bb85934d0867c19d0739d78d143e61d5a00cdd89`.
 
 ## Browser and device boundary
 
 - [build](build) uses a temporary copy of the checked-out packages.
   [compile](compile) connects the Wasm clock, adjusts the stack and
-  caps linear memory at 512 MiB. [prepare.mjs](prepare.mjs) resolves a
+  caps linear memory at 768 MiB. [prepare.mjs](prepare.mjs) resolves a
   package name conflict, moves a shared helper, updates field visibility
-  and connects the cooperative event pump. The native workspace is unchanged.
+  and connects the cooperative event pump. In the Wasm build the JS
+  collector excludes script metadata from its collection interval, caps
+  allocation debt between requests for collection at 8 MiB and requests
+  a full sweep after a partial one. The native workspace is unchanged.
 - [page.blood](page.blood) creates a live upstream `web.Page`. Blood
   owns the document, script heap, event handlers, navigation, layout
   and rasterization. [main.blood](main.blood) pumps browser and network
@@ -60,11 +63,23 @@ data. Use it only for public content. Do not enter passwords or private links.
 
 The device accepts anonymous GET and HEAD requests on the standard HTTP
 and HTTPS ports. It rejects nonpublic addresses and local interfaces, pins
-a validated address per request and limits body size to 6 MiB. Cookies,
+a validated address per request and limits body size to 12 MiB. Response
+fields have a separate 64 KiB allowance. The bridge checks the actual
+receive capacity and rejects an oversized resource with status 413.
+For CORS requests, Blood supplies the page's serialized origin. Cookies,
 authenticated sessions, uploads, raw TCP and WebSockets are unavailable.
 The server needs permission to enumerate its interfaces. Origin checks
 help protect browsers but do not authenticate clients. Public operators
 should also impose request and bandwidth limits at their edge.
+
+The device allows up to six simultaneous requests per client and twelve
+in total. A client can start with up to 360 requests and 48 MiB of bodies.
+Those allowances refill at 180 requests and 48 MiB per minute.
+
+Pages can use POST even for a search. If the address changes and the
+site shows an offline message, refresh to request that address with GET.
+The [upstream media implementation](../../pkg/engine/web/html_media_types.blood)
+does not decode video. The port has no alternate renderer for media sites.
 
 ## Attribution
 

@@ -26,13 +26,16 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
   function read(pointer,size) {
     return decoder.decode(view(pointer,size))
   }
-  function berkos_fetch(id, url, size, method, count, accept, length) {
+  function berkos_fetch(id, url, size, method, count, accept, length, origin, originSize) {
     if (requests.length + replies.length > 512) throw Error('This page requested too many resources.')
-    if (!size || size > 8192 || count > 4 || length > 512) {
+    if (!size || size > 8192 || count > 4 || length > 512 || originSize > 512) {
       replies.push({id,status:403})
       return
     }
-    requests.push({id, request:{url:read(url,size), method:read(method,count), accept:read(accept,length)}})
+    requests.push({id, request:{
+      url:read(url,size), method:read(method,count), accept:read(accept,length),
+      origin:originSize ? read(origin,originSize) : ''
+    }})
     dispatch()
   }
   function dispatch() {
@@ -40,11 +43,8 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
       const {id,request} = requests.shift()
       active++
       exchange(request).then(({status,bytes})=>{
-        if (bytes?.length > 6356992) replies.push({id,status:413})
-        else {
-          buffered += bytes?.length || 0
-          replies.push({id,status,bytes})
-        }
+        buffered += bytes?.length || 0
+        replies.push({id,status,bytes})
       },()=>replies.push({id,status:502})).finally(()=>{ active--; dispatch() })
     }
   }
@@ -52,12 +52,14 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
     if (!replies.length) return 0
     const {id,status,bytes} = replies.shift()
     const size = bytes?.length || 0
-    if (words !== 2 || size > capacity) throw Error('Network response exceeded its buffer.')
-    new BigUint64Array(wasm.memory.buffer,meta>>>0,2).set([id,BigInt(size)])
-    if (size) view(pointer,size).set(bytes)
+    if (words !== 2) throw Error('Invalid network interface.')
+    // The engine owns the receive buffer. Fail just this resource if it is too large.
+    const fits = size <= capacity
+    new BigUint64Array(wasm.memory.buffer,meta>>>0,2).set([id,fits ? BigInt(size) : 0n])
+    if (size && fits) view(pointer,size).set(bytes)
     buffered -= size
     dispatch()
-    return status
+    return fits ? status : 413
   }
 
   function allocate(size) {
@@ -106,7 +108,19 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
 
   function run() {
     output = undefined
-    const result = wasm.browser_run(...args)
+    let result
+    try {
+      result = wasm.browser_run(...args)
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error
+      // Blood's freestanding runtime records the cause before trapping.
+      const record = new DataView(wasm.memory.buffer,wasm.__blood_last_trap_ptr() >>> 0,16)
+      const kind = record.getUint32(0,true) & 0x7f
+      if (kind === 7 || kind === 11 || kind === 13)
+        throw Error('Blood Browser ran out of memory on this page. Try reloading it.')
+      const detail = kind ? 'Blood trap ' + kind : 'WebAssembly error'
+      throw Error('Blood Browser stopped while processing the page (' + detail + ').')
+    }
     if (wasm.asyncify_get_state() !== 1 || !output)
       throw Error('Blood Browser stopped at page operation ' + result + '.')
     wasm.asyncify_stop_unwind()

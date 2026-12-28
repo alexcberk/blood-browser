@@ -35,6 +35,22 @@ const adapter = readFileSync(fileURLToPath(new URL('transport.blood', import.met
 const io = 'pkg/netio/io.blood'
 writeFileSync(io, readFileSync(io, 'utf8') + '\n' + adapter.replace('namespace net',''))
 
+// On Wasm, enlarging a page's JS heap can require both the old and new
+// buffers at once. Keep script metadata out of the collection interval.
+// A partial sweep retains the native caller's generation. Request a full
+// sweep at the next existing safe point after that caller returns.
+const heap = 'pkg/engine/js/heap.blood'
+let js = readFileSync(heap, 'utf8')
+for (const [before, after] of [
+  ['rt.gc_at = std.num.max(rt.gc_min, rt.live_bytes)',
+   'rt.gc_at = std.num.max(rt.gc_min, std.num.min(8_388_608, rt.live_bytes.saturating_sub(rt.metadata_bytes)))'],
+  ['rt.full_due = partial && heap_pressure(rt)', 'rt.full_due = partial'],
+]) {
+  if (js.split(before).length !== 2) throw Error('Review the upstream JS heap at ' + before)
+  js = js.replace(before, after)
+}
+writeFileSync(heap, js)
+
 // The release targets Blood 0.0.21. Version 0.0.25 enforces field visibility
 // on reads that already cross package boundaries in layout, paint and web.
 // Adjust those declarations in the disposable build only. The Wasm exports
