@@ -1,0 +1,13 @@
+Package {
+    name: "berkweb"
+    entry: "berkweb.call"
+    caps: []
+    ffi: Ffi {
+        symbols: ["browser_run", "berkos_frame"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+    deps: [
+        Dep { name: "base" }, Dep { name: "engine" }
+        Dep { name: "net" }, Dep { name: "raster" }, Dep { name: "fonts" }
+    ]
+}

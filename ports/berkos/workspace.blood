@@ -1,0 +1,23 @@
+/// Only page engine dependencies belong to this target. In particular,
+/// pkg/netio and the desktop CLI both require platform services.
+Workspace {
+    members: [
+        "pkg/berkweb"
+        "pkg/avif"
+        "pkg/base"
+        "pkg/css"
+        "pkg/dom"
+        "pkg/engine"
+        "pkg/fonts"
+        "pkg/html"
+        "pkg/layout"
+        "pkg/net"
+        "pkg/paint"
+        "pkg/raster"
+        "pkg/unorm"
+        "pkg/vp8"
+        "pkg/webcrypto"
+        "pkg/webgl"
+    ]
+    toolchain: "0.0.25"
+}

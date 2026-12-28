@@ -1,0 +1,47 @@
+/// A page owns its JavaScript heap for the lifetime of this call. Only the
+/// display port can suspend the page, after painting and before the next input.
+namespace berkweb
+
+priv extern service Display {
+    fn frame(pixels: [u8], w: u32, h: u32, mut event: [i32], mut text: [u8], reading: [u8]) -> u32 = "berkos_frame"
+}
+
+priv fn valid_size(w: i32, h: i32) -> bool {
+    w >= 300 && w <= 720 && h >= 180 && h <= 560
+}
+
+priv fn apply(mut p: web.Page, op: u32, event: [i32], text: [u8]) -> bool fails { web.LoadError } {
+    let a = event[0]
+    let b = event[1]
+    if op == 1 {
+        if a < 1 || a.to_u64() > text.len { return false }
+        let name = std.text.from_utf8_slice(text[0..a.to_u64()]) ?? return false
+        key(mut p, name)?
+    } else if op == 2 {
+        click(mut p, a.to_f32(), b.to_f32())?
+    } else if op == 3 {
+        wheel(mut p, a.to_f32(), b.to_f32(), event[2].to_f32(), event[3].to_f32())?
+    } else if op == 4 && valid_size(a, b) {
+        resize(mut p, a.to_u32(), b.to_u32())?
+    } else { return false }
+    true
+}
+
+@export("browser_run")
+pub fn call(html: [u8], font_bytes: [u8], w: i32, h: i32) -> u32 needs { Display } {
+    if !valid_size(w, h) || html.len == 0 || html.len > 65536 || font_bytes.len == 0 || font_bytes.len > 262144 { return 1 }
+    let text = std.text.from_utf8_slice(html) ?? return 2
+    let font = Vec.filled(font_bytes.len, 0u8)
+    font.copy_from_slice(0, font_bytes, 0, font_bytes.len)
+    let page = open(text, w.to_u32(), h.to_u32(), move font) ?? return 3
+    defer page.close()
+    let event = [0i32; 4]
+    let name = [0u8; 32]
+    loop {
+        let frame = paint(mut page) ?? return 4
+        let reading = std.bytes.of_str(web.inner_text_now(page.host, web.root_element(page.host.doc)))
+        let op = Display.frame(frame.px, frame.w, frame.h, mut event, mut name, reading)
+        if op == 0 { return 0 }
+        if !(apply(mut page, op, event, name) ?? false) { return 5 }
+    }
+}

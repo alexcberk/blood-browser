@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Build the freestanding target without editing the native browser workspace.
+set -euo pipefail
+exec </dev/null
+export CI=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GH_PROMPT_DISABLED=1
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=''
+export GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
+export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=20'
+export BLOOD_JOBS=${BLOOD_JOBS:-5} BINARYEN_CORES=${BINARYEN_CORES:-3}
+export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+unset BLOOD_DB
+cd "$(dirname "$0")/../.."
+port=$PWD/ports/berkos
+out=$PWD/out/berkos
+mkdir -p "$out"
+build=$(mktemp -d "$out/build.XXXXXXXX")
+trap 'rm -rf -- "$build"' EXIT
+
+timeout -k 2 8 blood --version | grep -E '^blood 0\.0\.25 '
+timeout -k 2 8 wasm-opt --version | grep -E 'version 134( |$)'
+timeout -k 2 15 cp -R pkg "$build/"
+cd "$build"
+mkdir pkg/berkweb
+cp "$port"/{main,page,package}.blood pkg/berkweb/
+cp "$port"/{workspace.blood,package.lock} .
+timeout -k 2 8 node "$port/prepare.mjs"
+timeout -k 3 70 blood pkg fetch
+cmp "$port/package.lock" package.lock
+timeout -k 5 360 blood build berkweb.call --target wasm32-unknown-unknown --emit cdylib --opt s -o raw.wasm
+timeout -k 3 35 wasm-opt raw.wasm --all-features --asyncify \
+  --pass-arg=asyncify-imports@env.berkos_frame --pass-arg=asyncify-ignore-indirect \
+  --strip-debug -o browser.wasm
+timeout -k 2 10 node --input-type=module -e '
+  import { readFileSync } from "node:fs"
+  const module = new WebAssembly.Module(readFileSync("browser.wasm"))
+  const imports = WebAssembly.Module.imports(module)
+  if (imports.length !== 1 || imports[0].module !== "env" ||
+      imports[0].name !== "berkos_frame" || imports[0].kind !== "function")
+    throw Error("Unexpected engine imports")
+'
+mv browser.wasm "$out/browser.wasm"
+timeout -k 2 8 shasum -a 256 "$out/browser.wasm"

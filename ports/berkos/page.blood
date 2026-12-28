@@ -1,0 +1,77 @@
+/// One trusted, self-contained document per page. The owner closes the page.
+namespace berkweb
+
+pub fn open(text: str, width: u32, height: u32, move font: Vec<u8>) -> web.Page fails { std.sys.IoError } {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions {
+        width: width.to_f32(), height: height.to_f32(), scripts: true, visuals: true
+    })
+    p.host.font.enabled = false
+    // The path is a FontDb identity. Install bytes before scripts can measure text.
+    p.host.db.add_file("berkos.ttf", move font)
+    let _ = p.set_content(text, "about:blank")
+    move p
+}
+
+pub fn paint(mut p: web.Page) -> raster.Bitmap fails { web.LoadError } {
+    p.screenshot(web.ShotOptions {})?
+}
+
+/// Use single input steps so a handler never makes the caller wait for navigation.
+priv fn heap(mut p: web.Page) -> web.Heap fails { web.LoadError } {
+    let .Some(h) = p.open_heap(p.top) else {
+        fail web.LoadError { kind: .Unsupported, message: "Cannot open document script heap" }
+    }
+    h
+}
+
+pub fn key(mut p: web.Page, name: str) fails { web.LoadError } {
+    let count: u32 = 0
+    for _ch in name.chars() { count += 1 }
+    let k = web.Key { key: base.own(name), text: if count == 1 { base.own(name) } else { "" } }
+    let h = heap(mut p)?
+    web.user_key_down(mut p.runtimes[h.ix], k)
+    p.close_heap(h)
+    let up = heap(mut p)?
+    web.user_key_up(mut p.runtimes[up.ix], k)
+    p.close_heap(up)
+}
+
+priv fn target(mut p: web.Page, x: f32, y: f32) -> base.NodeId {
+    let n = web.pointer_hit(mut p.host, x, y)
+    if n.is_none() { web.root_element(p.host.doc) } else { n }
+}
+
+pub fn click(mut p: web.Page, x: f32, y: f32) fails { web.LoadError } {
+    let at = base.Point { x, y }
+    let down = target(mut p, x, y)
+    let h = heap(mut p)?
+    web.user_down(mut p.runtimes[h.ix], down, web.Pointer { at, buttons: 1, count: 1 })
+    p.close_heap(h)
+    // The press handler can change which element is under the pointer.
+    let released = target(mut p, x, y)
+    let up = heap(mut p)?
+    web.user_up(mut p.runtimes[up.ix], released, web.Pointer { at, count: 1 })
+    p.close_heap(up)
+}
+
+pub fn wheel(mut p: web.Page, x: f32, y: f32, dx: f32, dy: f32) fails { web.LoadError } {
+    let n = target(mut p, x, y)
+    let h = heap(mut p)?
+    let _ = web.user_wheel(mut p.runtimes[h.ix], n, web.Pointer { at: base.Point { x, y } }, dx, dy)
+    p.close_heap(h)
+}
+
+pub fn resize(mut p: web.Page, width: u32, height: u32) fails { web.LoadError } {
+    let size = base.Size { w: width.to_f32(), h: height.to_f32() }
+    if p.host.o.width == size.w && p.host.o.height == size.h { return }
+    p.host.o.width = size.w
+    p.host.o.height = size.h
+    p.host.view.size = size
+    p.host.view.phone_dirty = true
+    p.host.view.css.media = web.media_of(p.host.o, size)
+    p.host.view.sheets_dirty = true
+    p.host.view.layout_dirty = true
+    let h = heap(mut p)?
+    web.user_resized(mut p.runtimes[h.ix])
+    p.close_heap(h)
+}

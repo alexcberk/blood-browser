@@ -1,3 +1,22 @@
+# Blood Browser for BerkOS
+
+[Open the desktop](https://two.alexcberk.com/#browser/up) · [Build the engine](ports/berkos/) · [Upstream v0.1.12](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12)
+
+Select **Blood** in the browser window to run Up inside the desktop.
+Blood Browser parses the document, executes its JavaScript and paints
+the page into a canvas. The same page stays alive between keystrokes.
+
+This fork adds a [freestanding WebAssembly target](ports/berkos/) to
+Context.dev’s browser. It imports one display function. The host supplies
+a document, a font and input events. The engine needs no Linux guest
+or native browser service.
+
+The [live-spawn branch](https://github.com/alexcberk/blood-browser/tree/live-spawn)
+contains separate WebGPU and network experiments. The CLI instructions
+below belong to the upstream browser.
+
+---
+
 # [![Blood Browser by Context.dev](docs/assets/banner.png)](https://link.context.dev/blood)
 
 <p align="center">
