@@ -26,16 +26,20 @@ priv fn heap(mut p: web.Page) -> web.Heap fails { web.LoadError } {
     h
 }
 
-pub fn key(mut p: web.Page, name: str) fails { web.LoadError } {
+pub fn key(mut p: web.Page, name: str, code: str, op: u32) fails { web.LoadError } {
     let count: u32 = 0
     for _ch in name.chars() { count += 1 }
-    let k = web.Key { key: base.own(name), text: if count == 1 { base.own(name) } else { "" } }
-    let h = heap(mut p)?
-    web.user_key_down(mut p.runtimes[h.ix], k)
-    p.close_heap(h)
-    let up = heap(mut p)?
-    web.user_key_up(mut p.runtimes[up.ix], k)
-    p.close_heap(up)
+    let k = web.Key { key: base.own(name), code: base.own(code), text: if count == 1 { base.own(name) } else { "" } }
+    if op != 11 {
+        let h = heap(mut p)?
+        web.user_key_down(mut p.runtimes[h.ix], k)
+        p.close_heap(h)
+    }
+    if op != 10 {
+        let up = heap(mut p)?
+        web.user_key_up(mut p.runtimes[up.ix], k)
+        p.close_heap(up)
+    }
 }
 
 priv fn target(mut p: web.Page, x: f32, y: f32) -> base.NodeId {
@@ -44,16 +48,38 @@ priv fn target(mut p: web.Page, x: f32, y: f32) -> base.NodeId {
 }
 
 pub fn click(mut p: web.Page, x: f32, y: f32) fails { web.LoadError } {
-    let at = base.Point { x, y }
-    let down = target(mut p, x, y)
-    let h = heap(mut p)?
-    web.user_down(mut p.runtimes[h.ix], down, web.Pointer { at, buttons: 1, count: 1 })
-    p.close_heap(h)
+    point(mut p, 6, x, y, 1, true)?
     // The press handler can change which element is under the pointer.
-    let released = target(mut p, x, y)
-    let up = heap(mut p)?
-    web.user_up(mut p.runtimes[up.ix], released, web.Pointer { at, count: 1 })
-    p.close_heap(up)
+    point(mut p, 8, x, y, 1, true)?
+}
+
+/// The engine's mouse has one capture slot. Touch pointers keep their own IDs.
+pub fn point(mut p: web.Page, op: u32, x: f32, y: f32, id: i32, primary: bool) fails { web.LoadError } {
+    let n = target(mut p, x, y)
+    if n.is_none() { return }
+    let h = heap(mut p)?
+    let down = op == 6 || op == 7
+    let packet = web.Pointer { at: base.Point { x, y }, buttons: if down { 1 } else { 0 }, count: 1 }
+    if id == 1 {
+        if op == 6 { web.user_down(mut p.runtimes[h.ix], n, packet) }
+        else if op == 7 { web.user_move(mut p.runtimes[h.ix], n, packet) }
+        else { web.user_up(mut p.runtimes[h.ix], n, packet) }
+    } else {
+        let kind = match op { 6 => "pointerdown", 7 => "pointermove", 8 => "pointerup", _ => "pointercancel" }
+        let flags = web.EventInit { bubbles: true, cancelable: op != 9, composed: true }
+        let mouse = web.MouseEventInit {
+            base: web.EventModifierInit { base: web.UIEventInit { base: move flags, r#view: web.WINDOW } }
+            screen_x: x.to_f64(), screen_y: y.to_f64(), client_x: x.to_f64(), client_y: y.to_f64()
+            button: if op == 7 { -1 } else { 0 }, buttons: packet.buttons
+        }
+        let to = web.node_target(p.runtimes[h.ix].host.doc, n)
+        let e = web.PointerEvent_new(mut p.runtimes[h.ix], kind, web.PointerEventInit {
+            base: move mouse, pointer_id: id, pointer_type: "touch", is_primary: primary
+            pressure: if down { 0.5 } else { 0.0 }
+        })
+        let _ = web.dispatch_event(mut p.runtimes[h.ix], to, e, true)
+    }
+    p.close_heap(h)
 }
 
 pub fn wheel(mut p: web.Page, x: f32, y: f32, dx: f32, dy: f32) fails { web.LoadError } {

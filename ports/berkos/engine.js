@@ -79,7 +79,7 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
   new Uint32Array(wasm.memory.buffer,stack,2).set([stack + 8,stack + stackBytes])
 
   function berkos_frame(pointer, length, width, height, event, words, text, capacity,
-                        reading, size, href, hrefSize, title, titleSize, status) {
+                        reading, size, href, hrefSize, title, titleSize, status, direct) {
     if (wasm.asyncify_get_state() === 2) {
       wasm.asyncify_stop_rewind()
       return action
@@ -99,7 +99,7 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
           length + limit + hrefSize + 512 > frameLimit) throw Error('The renderer exceeded its display grant.')
       const pixels = view(pointer,length).slice().buffer
       const content = view(reading,limit).slice()
-      output = {pixels,width,height,content,url:read(href,hrefSize),title:label,status,loading}
+      output = {pixels,width,height,content,url:read(href,hrefSize),title:label,status,loading,direct:!!direct}
     }
     pending = {event:event >>> 0,text:text >>> 0}
     wasm.asyncify_start_unwind(stack)
@@ -131,14 +131,26 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
     if (!pending) throw Error('No pending frame.')
     const words = new Int32Array(wasm.memory.buffer,pending.event,4)
     switch (event.type) {
+      case 'keydown':
+      case 'keyup':
       case 'key': {
-        action = 1
+        action = event.type === 'key' ? 1 : event.type === 'keydown' ? 10 : 11
         const key = encoder.encode(event.key)
-        if (!key.length || key.length > 32) throw Error('Invalid key.')
-        new Uint8Array(wasm.memory.buffer,pending.text,32).set(key)
-        words[0] = key.length
+        const code = encoder.encode(event.code || '')
+        if (!key.length || key.length + code.length > 32) throw Error('Invalid key.')
+        const value = new Uint8Array(wasm.memory.buffer,pending.text,32)
+        value.set(key)
+        value.set(code,key.length)
+        words.set([key.length,code.length])
         break
       }
+      case 'pointerdown':
+      case 'pointermove':
+      case 'pointerup':
+      case 'pointercancel':
+        action = {pointerdown:6,pointermove:7,pointerup:8,pointercancel:9}[event.type]
+        words.set([event.x,event.y,event.id,Number(event.primary)])
+        break
       case 'click':
         action = 2
         words.set([event.x,event.y])
@@ -162,6 +174,47 @@ export function createPage(module, address, font, viewport, frameLimit, exchange
 }
 
 async function requestHop(request) {
+  // A static file on the desktop's own origin needs no server-side socket.
+  // Hand the response back to Blood just like any other HTTP reply.
+  const url = new URL(request.url)
+  if (url.origin === globalThis.location?.origin && !url.username && !url.password &&
+      ['GET','HEAD'].includes(request.method) && (url.protocol === 'https:' || url.protocol === 'http:')) {
+    const file = await fetch(url, {
+      method:request.method, headers:{Accept:request.accept}, mode:'same-origin',
+      credentials:'omit', redirect:'error', referrerPolicy:'no-referrer', signal:AbortSignal.timeout(19000)
+    })
+    const limit = 12*1024*1024
+    const declared = Number(file.headers.get('content-length'))
+    const reader = file.body?.getReader()
+    const chunks = []
+    let size = 0
+    if (reader) {
+      if (declared > limit) { await reader.cancel(); return {status:413} }
+      for (;;) {
+        const {value,done} = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > limit) { await reader.cancel(); return {status:413} }
+        chunks.push(value)
+      }
+    }
+    const lines = ['HTTP/1.1 ' + file.status + ' ' + file.statusText]
+    for (const [name,value] of file.headers) {
+      if (!['content-encoding','content-length','transfer-encoding','connection'].includes(name))
+        lines.push(name + ': ' + value)
+    }
+    lines.push('content-length: ' + (request.method === 'HEAD' ? declared : size))
+    const head = new TextEncoder().encode(lines.join('\r\n') + '\r\n\r\n')
+    if (head.length > 65536) return {status:413}
+    const bytes = new Uint8Array(head.length + size)
+    bytes.set(head)
+    let offset = head.length
+    for (const chunk of chunks) {
+      bytes.set(chunk,offset)
+      offset += chunk.byteLength
+    }
+    return {status:200, bytes}
+  }
   const response = await fetch('/net/http', {
     method:'POST', credentials:'omit', redirect:'error', referrerPolicy:'origin',
     signal:AbortSignal.timeout(19000), headers:{'Content-Type':'application/json'},

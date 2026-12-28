@@ -27,8 +27,8 @@ timeout -k 2 50 node ports/berkos/render.mjs https://two.alexcberk.com/guest/sou
 The [command-line host](render.mjs) accepts a URL and prints the status,
 title, pixel buffer size and reading text. Its temporary HTTP device only
 listens on loopback. Use the external deadline even for the example.
-The reference `out/berkos/browser.wasm` built on macOS arm64 is 17,518,915
-bytes, SHA-256 `5ee5efaa3d5881fad17a312f6ad2c975c04c2961882b858b38c0b99f0d4c19c7`.
+The reference `out/berkos/browser.wasm` built on macOS arm64 is 17,520,894
+bytes, SHA-256 `7bf307fefd995cd6a9b936e790f4adbf9198f1fff953b0ed2d7521d9dcdb4561`.
 
 ## Browser and device boundary
 
@@ -58,11 +58,15 @@ bytes, SHA-256 `5ee5efaa3d5881fad17a312f6ad2c975c04c2961882b858b38c0b99f0d4c19c7
   dispatcher to anonymous HTTP exchanges. Blood parses the response
   head and processes the original body, redirects and nested resources.
   [platform.blood](platform.blood) denies raw sockets.
-- [engine.js](engine.js) exchanges key, click, wheel, resize and timer
-  events for frames, reading text and navigation metadata. Run it in
-  a dedicated worker with an independent deadline. The browser host
-  sends a request to `/net/http` for each hop, or can supply an equivalent
-  exchange function. The host never inserts remote markup into its DOM.
+- [engine.js](engine.js) exchanges input, resize and timer events for
+  frames, reading text and navigation metadata. When the root requests
+  `touch-action: none`, the frame sets `direct`. Hosts can forward
+  individual pointer and key transitions so scripts can track a held
+  key or multiple touches. Run it in a dedicated worker with an
+  independent deadline. The browser host reads same-origin files
+  without credentials or redirects and sends other requests to
+  `/net/http`, or can supply an equivalent exchange function. The host
+  never inserts remote markup into its DOM.
 
 ## Network limits
 

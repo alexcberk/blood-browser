@@ -2,7 +2,7 @@
 namespace berkweb
 
 priv extern service Display {
-    fn frame(pixels: [u8], w: u32, h: u32, mut event: [i32], mut text: [u8], reading: [u8], url: [u8], title: [u8], status: u32) -> u32 = "berkos_frame"
+    fn frame(pixels: [u8], w: u32, h: u32, mut event: [i32], mut text: [u8], reading: [u8], url: [u8], title: [u8], status: u32, direct: u32) -> u32 = "berkos_frame"
     fn fetch(id: u64, url: [u8], method: [u8], accept: [u8], origin: [u8]) = "berkos_fetch"
     fn received(mut bytes: [u8], mut meta: [u64]) -> u32 = "berkos_received"
 }
@@ -14,16 +14,19 @@ priv fn valid_size(w: i32, h: i32) -> bool {
 priv fn apply(mut p: web.Page, op: u32, event: [i32], text: [u8]) -> bool fails { web.LoadError } {
     let a = event[0]
     let b = event[1]
-    if op == 1 {
-        if a < 1 || a.to_u64() > text.len { return false }
+    if op == 1 || op == 10 || op == 11 {
+        if a < 1 || b < 0 || a.to_u64() + b.to_u64() > text.len { return false }
         let name = std.text.from_utf8_slice(text[0..a.to_u64()]) ?? return false
-        key(mut p, name)?
+        let code = std.text.from_utf8_slice(text[a.to_u64()..a.to_u64() + b.to_u64()]) ?? return false
+        key(mut p, name, code, op)?
     } else if op == 2 {
         click(mut p, a.to_f32(), b.to_f32())?
     } else if op == 3 {
         wheel(mut p, a.to_f32(), b.to_f32(), event[2].to_f32(), event[3].to_f32())?
     } else if op == 4 && valid_size(a, b) {
         resize(mut p, a.to_u32(), b.to_u32())?
+    } else if op >= 6 && op <= 9 {
+        point(mut p, op, a.to_f32(), b.to_f32(), event[2], event[3] != 0)?
     } else if op != 5 { return false }
     true
 }
@@ -69,22 +72,25 @@ priv fn render(address: [u8], font: [u8], w: i32, h: i32) -> u32 needs {
             if std.perf.now_ns() >= until { break }
         }
         if page.host.view.error is .Some(e) {
-            let _ = Display.frame([],0,0,mut event,mut name,[],[],std.bytes.of_str(e.message),0)
+            let _ = Display.frame([],0,0,mut event,mut name,[],[],std.bytes.of_str(e.message),0,0)
             return 7
         }
         let op: u32 = 0
         if idle && page.host.view.phase is .Complete {
             // No input or engine task ran. Keep the displayed pixels.
-            op = Display.frame([],0,0,mut event,mut name,[],[],[],1)
+            op = Display.frame([],0,0,mut event,mut name,[],[],[],1,0)
         } else if page.host.view.head is .Some(head) {
             let status = head.status.to_u32()
             let frame = paint(mut page) ?? return 4
-            let reading = web.inner_text_now(page.host, web.root_element(page.host.doc))
+            // A turn can end after the response headers, before the first element.
+            let root = web.root_element(page.host.doc)
+            let reading = if root.is_some() { web.inner_text_now(page.host, root) } else { "" }
+            let direct = root.is_some() && css.computed_text(page.host.view.styles,root,.None,"touch-action") == "none"
             let title = page.title()
             op = Display.frame(frame.px, frame.w, frame.h, mut event, mut name, std.bytes.of_str(reading),
-                std.bytes.of_str(page.host.doc.url), std.bytes.of_str(title), status)
+                std.bytes.of_str(page.host.doc.url), std.bytes.of_str(title), status, if direct { 1 } else { 0 })
         } else {
-            op = Display.frame([],0,0,mut event,mut name,[],[],[],0)
+            op = Display.frame([],0,0,mut event,mut name,[],[],[],0,0)
         }
         if op == 0 { return 0 }
         let windows = page.host.tops.len()
@@ -92,7 +98,7 @@ priv fn render(address: [u8], font: [u8], w: i32, h: i32) -> u32 needs {
         idle = op == 5
         // A user gesture can create a new top-level browsing context.
         // Hand its initial destination to the tab strip before the next turn.
-        if (op == 1 || op == 2) && page.host.tops.len() > windows {
+        if op != 5 && page.host.tops.len() > windows {
             let last = page.host.tops.len() - 1
             let doc = page.host.tops[last].doc
             if doc != web.NO_SLOT && page.host.tops[last].context != 0 {
@@ -101,7 +107,7 @@ priv fn render(address: [u8], font: [u8], w: i32, h: i32) -> u32 needs {
                 let refresh = page.host.view.refresh.clone()
                 page.host.enter(back)
                 if refresh is .Some(r) && (r.1.starts_with("https://") || r.1.starts_with("http://")) {
-                    let _ = Display.frame([],0,0,mut event,mut name,[],std.bytes.of_str(r.1),[],0)
+                    let _ = Display.frame([],0,0,mut event,mut name,[],std.bytes.of_str(r.1),[],0,0)
                     return 0
                 }
             }
