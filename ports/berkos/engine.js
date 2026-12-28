@@ -1,10 +1,64 @@
-// Asyncify saves the Blood entry's continuation between input messages.
-export function createPage(module, document, font, viewport, frameLimit) {
+// A page owns a single Wasm instance. Only Blood sees HTTP response contents.
+// Asyncify yields after each turn, including turns spent waiting for the network.
+export function createPage(module, address, font, viewport, frameLimit, exchange = requestHop) {
   const encoder = new TextEncoder()
-  let output, pending, action
-  const instance = new WebAssembly.Instance(module, {env:{berkos_frame}})
+  const decoder = new TextDecoder()
+  const requests = [], replies = []
+  let output, pending, action, active = 0, buffered = 0
+  const instance = new WebAssembly.Instance(module, {env:{
+    berkos_frame, berkos_fetch, berkos_received,
+    berkos_random(pointer,length) {
+      const bytes = view(pointer,length)
+      for (let i=0;i<length;i+=65536) crypto.getRandomValues(bytes.subarray(i,i+65536))
+    },
+    __wasi_clock_time_get(clock,_precision,pointer) {
+      const time = clock === 0 ? BigInt(Date.now())*1000000n : BigInt(Math.floor(performance.now()*1e6))+1n
+      new DataView(wasm.memory.buffer,pointer>>>0,8).setBigUint64(0,time,true)
+      return 0
+    }
+  }})
   const wasm = instance.exports
   wasm.__wasm_call_ctors?.()
+
+  function view(pointer,size) {
+    return new Uint8Array(wasm.memory.buffer,pointer>>>0,size)
+  }
+  function read(pointer,size) {
+    return decoder.decode(view(pointer,size))
+  }
+  function berkos_fetch(id, url, size, method, count, accept, length) {
+    if (requests.length + replies.length > 512) throw Error('This page requested too many resources.')
+    if (!size || size > 8192 || count > 4 || length > 512) {
+      replies.push({id,status:403})
+      return
+    }
+    requests.push({id, request:{url:read(url,size), method:read(method,count), accept:read(accept,length)}})
+    dispatch()
+  }
+  function dispatch() {
+    while (active < 4 && requests.length && buffered < 8*1024*1024) {
+      const {id,request} = requests.shift()
+      active++
+      exchange(request).then(({status,bytes})=>{
+        if (bytes?.length > 6356992) replies.push({id,status:413})
+        else {
+          buffered += bytes?.length || 0
+          replies.push({id,status,bytes})
+        }
+      },()=>replies.push({id,status:502})).finally(()=>{ active--; dispatch() })
+    }
+  }
+  function berkos_received(pointer, capacity, meta, words) {
+    if (!replies.length) return 0
+    const {id,status,bytes} = replies.shift()
+    const size = bytes?.length || 0
+    if (words !== 2 || size > capacity) throw Error('Network response exceeded its buffer.')
+    new BigUint64Array(wasm.memory.buffer,meta>>>0,2).set([id,BigInt(size)])
+    if (size) view(pointer,size).set(bytes)
+    buffered -= size
+    dispatch()
+    return status
+  }
 
   function allocate(size) {
     const pointer = wasm.blood_alloc(size, 16) >>> 0
@@ -13,27 +67,38 @@ export function createPage(module, document, font, viewport, frameLimit) {
   }
   function copy(bytes) {
     const pointer = allocate(bytes.length)
-    new Uint8Array(wasm.memory.buffer, pointer, bytes.length).set(bytes)
+    view(pointer,bytes.length).set(bytes)
     return pointer
   }
-  const html = encoder.encode(document)
-  const args = [copy(html), html.length, copy(font), font.length, viewport.width, viewport.height]
-  const stackBytes = 64 * 1024
+  const url = encoder.encode(address)
+  const args = [copy(url), url.length, copy(font), font.length, viewport.width, viewport.height]
+  const stackBytes = 256 * 1024
   const stack = allocate(stackBytes)
   new Uint32Array(wasm.memory.buffer,stack,2).set([stack + 8,stack + stackBytes])
 
-  function berkos_frame(pointer, length, width, height, event, words, text, capacity, reading, size) {
+  function berkos_frame(pointer, length, width, height, event, words, text, capacity,
+                        reading, size, href, hrefSize, title, titleSize, status) {
     if (wasm.asyncify_get_state() === 2) {
       wasm.asyncify_stop_rewind()
       return action
     }
-    if (width < 300 || width > 720 || height < 180 || height > 560 ||
-        length !== width * height * 4 || !(size >= 0 && size <= 16384) || length + size > frameLimit ||
-        words !== 4 || capacity !== 32) throw Error('The renderer exceeded its display grant.')
-    const pixels = wasm.memory.buffer.slice(pointer >>> 0,(pointer >>> 0) + length)
-    if (pixels.byteLength !== length) throw Error('Incomplete display buffer.')
-    const content = new Uint8Array(wasm.memory.buffer,reading >>> 0,size).slice()
-    output = {pixels,width,height,content}
+    if (words !== 4 || capacity !== 32) throw Error('Invalid display interface.')
+    const label = read(title,Math.min(titleSize,512))
+    const loading = Boolean(active || requests.length || replies.length)
+    if (hrefSize > 8192) throw Error('The page address is too long.')
+    if (!length) {
+      if (label) throw Error(label)
+      if (hrefSize) output = {newTab:read(href,hrefSize)}
+      else output = status === 1 ? {idle:true,loading} : {waiting:true}
+    } else {
+      const limit = Math.min(size,16384)
+      if (width < 300 || width > 1152 || height < 180 || height > 960 ||
+          length !== width * height * 4 || width * height > 403200 ||
+          length + limit + hrefSize + 512 > frameLimit) throw Error('The renderer exceeded its display grant.')
+      const pixels = view(pointer,length).slice().buffer
+      const content = view(reading,limit).slice()
+      output = {pixels,width,height,content,url:read(href,hrefSize),title:label,status,loading}
+    }
     pending = {event:event >>> 0,text:text >>> 0}
     wasm.asyncify_start_unwind(stack)
     return 0
@@ -72,6 +137,7 @@ export function createPage(module, document, font, viewport, frameLimit) {
         action = 4
         words.set([event.width,event.height])
         break
+      case 'tick': action = 5; break
       default: throw Error('Unknown page event.')
     }
     pending = undefined
@@ -79,4 +145,14 @@ export function createPage(module, document, font, viewport, frameLimit) {
     return run()
   }
   return {first:run(),input}
+}
+
+async function requestHop(request) {
+  const response = await fetch('/net/http', {
+    method:'POST', credentials:'omit', redirect:'error', referrerPolicy:'origin',
+    signal:AbortSignal.timeout(19000), headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(request)
+  })
+  const bytes = response.ok ? new Uint8Array(await response.arrayBuffer()) : undefined
+  return {status:response.status,bytes}
 }

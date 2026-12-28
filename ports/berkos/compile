@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Run in the disposable browser source directory, also used for the public port.
+set -euo pipefail
+exec </dev/null
+build=$PWD
+port=${1:?port resources}
+program=${2:?Blood entry points}
+cache=${3:?archive cache}
+
+archive=$cache/blood-0.0.25.tar.gz
+checksum=26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca
+if [[ ! -f $archive ]]; then
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 75 \
+    https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25 -o "$build/source.tgz"
+  echo "$checksum  $build/source.tgz" | timeout -k 2 10 shasum -a 256 -c -
+  mv "$build/source.tgz" "$archive"
+fi
+echo "$checksum  $archive" | timeout -k 2 10 shasum -a 256 -c -
+source_tree=$build/source
+mkdir "$source_tree"
+timeout -k 3 35 tar -xzf "$archive" --strip-components=1 -C "$source_tree"
+(
+  cd "$source_tree"
+  timeout -k 2 8 node "$port/prepare-clock.mjs"
+  # Sealing a sysroot uses the native compiler, before targeting Wasm.
+  unset BLOOD_CC BLOOD_WASM_LD BLOOD_STD_STORE
+  timeout -k 3 75 blood build --std-store "$build/std-store"
+)
+export BLOOD_STD_STORE="$build/std-store"
+export WASM_LINKER=${BLOOD_WASM_LD:-$(command -v wasm-ld)}
+export BLOOD_WASM_LD="$port/web-ld"
+mkdir pkg/berkweb
+cp "$program"/{main,page,package,platform}.blood pkg/berkweb/
+cp "$port"/{workspace.blood,package.lock} .
+timeout -k 2 8 node "$port/prepare.mjs"
+timeout -k 3 70 blood pkg fetch
+cmp "$port/package.lock" package.lock
+timeout -k 5 355 blood build berkweb.call --target wasm32-unknown-unknown --emit cdylib --opt s -o raw.wasm
+timeout -k 3 35 wasm-opt raw.wasm --all-features --disable-compact-imports --asyncify \
+  --pass-arg=asyncify-imports@env.berkos_frame --pass-arg=asyncify-ignore-indirect \
+  --strip-debug -o browser.wasm
+
+timeout -k 2 10 node --input-type=module -e '
+  import {readFileSync} from "node:fs"
+  const module = new WebAssembly.Module(readFileSync("browser.wasm"))
+  const expected = new Set(["berkos_frame","berkos_fetch","berkos_received","berkos_random","__wasi_clock_time_get"])
+  for (const {name,kind,module:source} of WebAssembly.Module.imports(module)) {
+    if (source !== "env" || kind !== "function" || !expected.delete(name))
+      throw Error("Unexpected engine import " + name)
+  }
+  if (expected.size) throw Error("Missing engine imports " + [...expected])
+'

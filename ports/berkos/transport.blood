@@ -1,0 +1,111 @@
+namespace net
+
+// This endpoint lives in the outer display loop. The script engine receives
+// just the normal page handle and never a socket or a network capability.
+pub linear struct WebPort {
+    pub io: Io
+    commands: std.sync.Channel<Cmd>
+}
+
+pub fn live() -> (Handle,WebPort) needs {
+    std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Process
+} fails { std.sys.IoError } {
+    let commands = std.sync.Channel.unbounded<Cmd>()
+    let events = std.sync.Channel.unbounded<Event>()
+    let boot = std.sync.Channel.unbounded<Boot>()
+    let sink = events.sink()
+    let result = try io_open(Config {
+        allow_private: false, allow_file: false, insecure: false
+        timeout_ms: 22000, max_time_ms: 45000, max_redirects: 10
+        max_body: 6291456, cache_bytes: 8388608, http2: false
+    },sink,boot)
+    sink.release()
+    let b = boot.try_recv()
+    std.sync.Channel.close_drain(move boot, { move item => item.release() })
+    let io = match move result {
+        .Ok(io) => io
+        .Err(e) => {
+            if move b is .Ok(info) { info.release() }
+            commands.release()
+            events.release()
+            fail e
+        }
+    }
+    let .Ok(info) = move b else {
+        io.close()
+        commands.release()
+        events.release()
+        fail std.sys.io(.Denied,"network boot")
+    }
+    let h = Handle.make(commands.sink(),move events,move info)
+    h.offline = false
+    (move h, WebPort { io: move io, commands: move commands })
+}
+
+pub fn close_port(move p: WebPort) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
+    let WebPort { io, commands } = move p
+    io.close()
+    commands.release()
+}
+
+
+pub struct Transfer { pub id: u64, pub url: str, pub method: str, pub accept: str }
+
+/// Keep the native request and response machinery, replacing only connection
+/// dispatch. The host returns exactly one hop per exchange, even on redirects.
+pub fn WebPort.turn(mut p: WebPort) -> Vec<Transfer> needs {
+    std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots
+} {
+    p.io.now = std.sys.Clock.now()
+    p.io.unix = std.sys.Clock.wall().ns / 1_000_000_000
+    while true {
+        match move p.commands.try_recv() {
+            .Ok(c) => p.io.command(c.clone())
+            .Err(_) => break
+        }
+    }
+    p.io.tick()
+    let out: Vec<Transfer> = []
+    let dirty = std.mem.take(mut p.io.dirty)
+    for g in dirty {
+        p.io.groups[g].dirty = false
+        let waiting = std.mem.take(mut p.io.groups[g].waiting)
+        for j in waiting {
+            let ji = j.to_u64()
+            if p.io.jobs[ji].phase != .Waiting || p.io.jobs[ji].group != g { continue }
+            let method = p.io.jobs[ji].method.clone()
+            if (method != "GET" && method != "HEAD") || p.io.jobs[ji].preflight {
+                p.io.job_fail(j, .Blocked, "Only public GET and HEAD requests are available")
+                continue
+            }
+            let fields = p.io.job_headers(ji,false)
+            let accept = header_get(fields,"accept") ?? "*/*"
+            p.io.jobs[ji].phase = .Sent
+            p.io.jobs[ji].sent_ns = p.io.now
+            out.push(Transfer { id: p.io.jobs[ji].id.raw, url: p.io.jobs[ji].url.text.clone(), method, accept: net.own(accept) })
+        }
+    }
+    out
+}
+
+/// A cancelled job may already have given its slot to another request.
+pub fn WebPort.answer(mut p: WebPort, id: u64, wire: [u8], status: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let .Some(j) = p.io.ids.get_cloned(id) else { return }
+    if p.io.jobs[j].phase != .Sent { return }
+    if status != 200 {
+        if status == 403 { p.io.job_fail(j,.Blocked,"Only public web addresses and standard ports are available") }
+        else if status == 413 { p.io.job_fail(j,.TooLarge,"Response exceeds the browser's size limit") }
+        else if status == 429 { p.io.job_fail(j,.Connect,"Network busy. Please try again shortly.") }
+        else { p.io.job_fail(j,.Connect,"The site did not respond or the secure connection failed") }
+        return
+    }
+    let scan: u64 = 0
+    let .Ok(.Some((h,n))) = move (try read_head(wire, mut scan)) else {
+        p.io.job_fail(j,.Protocol,"Invalid HTTP response")
+        return
+    }
+    if p.io.job_head(j,h.status,h.reason,h.headers,"http/1.1") {
+        if wire.len > n { p.io.job_body(j,wire[n..wire.len]) }
+        if p.io.jobs[j].phase == .Body { p.io.job_end(j) }
+    }
+}

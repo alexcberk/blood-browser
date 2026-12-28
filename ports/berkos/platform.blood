@@ -1,0 +1,41 @@
+/// A page has no socket or filesystem authority. HTTP leaves only through
+/// Display.fetch after the engine's request checks.
+namespace berkweb
+
+priv shareable extern service BrowserHost {
+    fn random(mut out: [u8]) = "berkos_random"
+}
+
+priv layer PortRandom: std.sys.Random needs { BrowserHost } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out = Vec.filled(n,0u8)
+        BrowserHost.random(mut out)
+        out
+    }
+}
+
+priv fn denied() -> std.sys.IoError { std.sys.io(.Denied,"socket unavailable") }
+
+priv layer PortNet: std.sys.Net {
+    fn socket(_family: std.sys.IpFamily, _kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn accept(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn connect_start(_addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { fail denied() }
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } { () }
+    fn set_nonblocking(_fd: std.os.Fd, on: bool) fails { std.sys.IoError } { if !on { fail denied() } }
+    fn local_port(_fd: std.os.Fd) -> u16 fails { std.sys.IoError } { fail denied() }
+    fn send(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail denied() }
+    fn send_from(_fd: std.os.Fd, _tx: std.bytes.Bytes, _from: u64) -> u64 fails { std.sys.IoError } { fail denied() }
+    fn send_vectored2(_fd: std.os.Fd, _a: [u8], _b: [u8]) -> u64 fails { std.sys.IoError } { fail denied() }
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } { .None }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn recv_upto(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _spare: u64) -> u64 fails { std.sys.IoError } { fail denied() }
+    fn readable(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { fail denied() }
+    fn shutdown_write(_fd: std.os.Fd) fails { std.sys.IoError } { fail denied() }
+    fn bind(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError } { fail denied() }
+    fn send_to(_fd: std.os.Fd, _addr: std.sys.SocketAddr, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail denied() }
+    fn recv_from(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { fail denied() }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { let _ = std.os.into_raw(move fd) }
+}

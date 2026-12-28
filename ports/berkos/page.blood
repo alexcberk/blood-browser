@@ -1,14 +1,16 @@
-/// One trusted, self-contained document per page. The owner closes the page.
 namespace berkweb
 
-pub fn open(text: str, width: u32, height: u32, move font: Vec<u8>) -> web.Page fails { std.sys.IoError } {
-    let p = web.Page.open(net.Handle.offline()?, web.PageOptions {
-        width: width.to_f32(), height: height.to_f32(), scripts: true, visuals: true
+pub fn open(move io: net.Handle, url: str, width: u32, height: u32, font: [u8]) -> web.Page {
+    let p = web.Page.open(move io, web.PageOptions {
+        width: width.to_f32(), height: height.to_f32(), scripts: true, visuals: true, styles: true
+        settle_ms: 10000, observe_wait: true
     })
     p.host.font.enabled = false
-    // The path is a FontDb identity. Install bytes before scripts can measure text.
-    p.host.db.add_file("berkos.ttf", move font)
-    let _ = p.set_content(text, "about:blank")
+    p.host.font.phase = .Ready
+    p.host.tools.no_cookies = true
+    p.host.db.add_file("berkos.ttf", std.slice.to_vec(font))
+    p.host.deadline = web.deadline_in(1800000)
+    p.host.navigate(url,"")
     move p
 }
 

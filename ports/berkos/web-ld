@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Blood puts the Wasm stack first. Nested document and JS frames overflow
+# the default 1 MiB stack when loading a live page.
+set -euo pipefail
+args=()
+for arg in "$@"; do
+  if [[ $arg == stack-size=* ]]; then arg=stack-size=16777216; fi
+  args+=("$arg")
+done
+exec "${WASM_LINKER:?}" "${args[@]}" --max-memory=536870912
