@@ -27,8 +27,8 @@ timeout -k 2 50 node ports/berkos/render.mjs https://two.alexcberk.com/guest/sou
 The [command-line host](render.mjs) accepts a URL and prints the status,
 title, pixel buffer size and reading text. Its temporary HTTP device only
 listens on loopback. Use the external deadline even for the example.
-The reference `out/berkos/browser.wasm` built on macOS arm64 is 17,451,517
-bytes, SHA-256 `01fec83e09d34b5052393ce0bb85934d0867c19d0739d78d143e61d5a00cdd89`.
+The reference `out/berkos/browser.wasm` built on macOS arm64 is 17,518,915
+bytes, SHA-256 `5ee5efaa3d5881fad17a312f6ad2c975c04c2961882b858b38c0b99f0d4c19c7`.
 
 ## Browser and device boundary
 
@@ -40,6 +40,16 @@ bytes, SHA-256 `01fec83e09d34b5052393ce0bb85934d0867c19d0739d78d143e61d5a00cdd89
   collector excludes script metadata from its collection interval, caps
   allocation debt between requests for collection at 8 MiB and requests
   a full sweep after a partial one. The native workspace is unchanged.
+- [WordHeap](word-heap.blood) stores the JS engine's 32,768-word regions
+  in separate 256 KiB allocations. A new region preserves existing cell
+  IDs without copying the entire heap. [Build preparation](prepare-heap.mjs)
+  maps word reads and writes to these regions, including overlapping
+  moves and BigInts that span a boundary. The build checks the number
+  of load and store sites against the pinned release. Run
+  `timeout -k 2 15 z3 -T:12 ports/berkos/browser-heap.smt2 </dev/null`
+  to check the [region and copy arithmetic](browser-heap.smt2). The four
+  `unsat` results cover valid ranges and assume successful allocation.
+  The model does not verify the compiler or the complete browser.
 - [page.blood](page.blood) creates a live upstream `web.Page`. Blood
   owns the document, script heap, event handlers, navigation, layout
   and rasterization. [main.blood](main.blood) pumps browser and network
