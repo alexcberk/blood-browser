@@ -113,6 +113,24 @@ pub fn CryptoKey_extractable(rt: js.Runtime, this: Handle) -> bool { rt.host.slo
 pub fn CryptoKey_algorithm(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.crypto_key.at[this.ix].metadata }
 pub fn CryptoKey_usages(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.crypto_key.at[this.ix].permissions }
 
+/// Rebuild the algorithm and frozen usage array from the native key record.
+priv fn restore_key(mut rt: js.Runtime, move k: CryptoKey) -> js.Value fails { js.Throw } {
+    let usages: Vec<KeyUsage> = []
+    for label in k.usages {
+        let .Some(usage) = KeyUsage.parse(label) else { fail clone_error(mut rt) }
+        usages.push(usage)
+    }
+    if asymmetric(k.name) {
+        let material = std.mem.replace(mut k.material,webcrypto.Key {})
+        return make_asymmetric(mut rt,k.name,k.hash,move material,k.extractable,usages)?
+    }
+    let alg = rt.new_object()
+    if !k.hash.is_empty() { win_text(mut rt,alg,"hash",k.hash) }
+    let name = std.mem.take(mut k.name)
+    let bytes = std.mem.take(mut k.bytes)
+    raw_key(mut rt,alg,move name,move bytes,k.extractable,usages)?
+}
+
 priv fn key_hash(mut rt: js.Runtime, alg: js.Value) -> str fails { js.Throw } {
     let field = rt.get_str(alg, "hash")?
     let hash = algorithm_name(mut rt, field)?
@@ -207,10 +225,44 @@ pub fn SubtleCrypto_export_key(mut rt: js.Runtime, format: KeyFormat, key: Handl
     js.platform_buffer(mut rt, bytes)?
 }
 
+priv fn allows(k: CryptoKey, name: str, usage: str) -> bool {
+    k.name == name && k.usages.contains(usage)
+}
+
 priv fn check_usage(mut rt: js.Runtime, key: Handle, alg: js.Value, usage: str) -> str fails { js.Throw } {
     let name = algorithm_name(mut rt, alg)?
     let k: view CryptoKey = rt.host.slots.crypto_key.at[key.ix]
-    if k.name != name || !k.usages.contains(usage) { fail win_error(mut rt, "InvalidAccessError", "Key usage not allowed") }
+    if !allows(k,name,usage) { fail win_error(mut rt, "InvalidAccessError", "Key usage not allowed") }
+    name
+}
+
+// A child can sign with a key held by a same-origin parent. Keep the JS
+// argument rooted in its call frame and borrow the native key from its owner
+// after each algorithm getter, which can run script and navigate the frame.
+@derive(Copy)
+pub struct SignatureKey { priv value: js.Value }
+
+priv fn signature_source(rt: js.Runtime, key: SignatureKey) -> Option<view CryptoKey> from { rt } {
+    let r = unwrap(rt,key.value)
+    if r.cls == CLS_CRYPTO_KEY { return rt.host.slots.crypto_key.at.get_view(r.ix.to_u64()) }
+    let to = far_ref(rt,key.value)?
+    if to.1.cls != CLS_CRYPTO_KEY || !frame_access(rt.host,rt.host.at,to.0) { return .None }
+    let owner: view View = frame_view(rt.host,to.0)
+    if owner.gone { return .None }
+    let pos = rt.host.html_api.bridge.positions[owner.scripts.realm]
+    rt.peer_heaps[pos].host.slots.crypto_key.at.get_view(to.1.ix.to_u64())
+}
+
+pub fn signature_key(mut rt: js.Runtime, v: js.Value) -> SignatureKey fails { js.Throw } {
+    let key = SignatureKey { value: v }
+    if signature_source(rt,key).is_none() { fail web.bind.no_match(mut rt,v,"CryptoKey") }
+    key
+}
+
+priv fn signature_usage(mut rt: js.Runtime, key: SignatureKey, alg: js.Value, usage: str) -> str fails { js.Throw } {
+    let name = algorithm_name(mut rt,alg)?
+    let .Some(k) = signature_source(rt,key) else { fail rt.type_error("Inactive CryptoKey") }
+    if !allows(k,name,usage) { fail win_error(mut rt,"InvalidAccessError","Key usage not allowed") }
     name
 }
 priv fn sign_hmac(k: CryptoKey, data: [u8]) -> Vec<u8> {
@@ -224,19 +276,21 @@ priv fn sign_hmac(k: CryptoKey, data: [u8]) -> Vec<u8> {
     }
     std.bytes.Bytes.into_vec(move out)
 }
-pub fn SubtleCrypto_sign(mut rt: js.Runtime, alg: js.Value, key: Handle, value: js.Value) -> js.Value fails { js.Throw } {
-    let name = check_usage(mut rt, key, alg, "sign")?
+pub fn SubtleCrypto_sign(mut rt: js.Runtime, alg: js.Value, key: SignatureKey, value: js.Value) -> js.Value fails { js.Throw } {
+    let name = signature_usage(mut rt, key, alg, "sign")?
     let data = crypto_bytes(mut rt, value)?
     if asymmetric(name) { return asym_signature(mut rt, alg, key, name, data)? }
-    let out = sign_hmac(rt.host.slots.crypto_key.at[key.ix], data)
+    let .Some(k) = signature_source(rt,key) else { fail rt.type_error("Inactive CryptoKey") }
+    let out = sign_hmac(k, data)
     js.platform_buffer(mut rt, out)?
 }
-pub fn SubtleCrypto_verify(mut rt: js.Runtime, alg: js.Value, key: Handle, sig: js.Value, value: js.Value) -> js.Value fails { js.Throw } {
-    let name = check_usage(mut rt, key, alg, "verify")?
+pub fn SubtleCrypto_verify(mut rt: js.Runtime, alg: js.Value, key: SignatureKey, sig: js.Value, value: js.Value) -> js.Value fails { js.Throw } {
+    let name = signature_usage(mut rt, key, alg, "verify")?
     let data = crypto_bytes(mut rt, value)?
     let signature = crypto_bytes(mut rt, sig)?
     if asymmetric(name) { return asym_verify(mut rt, alg, key, name, data, signature)? }
-    let out = sign_hmac(rt.host.slots.crypto_key.at[key.ix], data)
+    let .Some(k) = signature_source(rt,key) else { fail rt.type_error("Inactive CryptoKey") }
+    let out = sign_hmac(k, data)
     js.Value.bool(std.crypto.ct_eq(out, signature))
 }
 

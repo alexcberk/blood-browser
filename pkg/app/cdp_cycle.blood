@@ -50,6 +50,13 @@ priv fn Line.close(move line: Line) needs { std.sys.Poll } {
     let _ = try std.sys.Poll.close(mut poller)
 }
 
+priv fn with_line(use_line: (mut Line) -> u8) -> u8 needs { std.sys.Poll } {
+    let line = Line.open() ?? return 1
+    let result = use_line(mut line)
+    line.close()
+    result
+}
+
 priv fn begun_command(rest: std.sync.Channel<Vec<u8>>) -> Vec<u8> { match move rest.try_recv() { .Ok(v) => move v, .Err(_) => [] } }
 
 /// Take the commands that have come, without waiting. `rest` holds the beginning of a command whose end

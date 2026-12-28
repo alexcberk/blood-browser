@@ -225,6 +225,15 @@ test "IteratorClose preserves throws, crosses returns and evaluates references f
     verify_script("let i=0; function* g(){try{yield 1;yield 2}finally{i++}} for(const x of g()){continue} i", "1")?
 }
 
+test "delete an optional reference without reading its value" {
+    verify_script("class A{get x(){throw Error('read')}} [delete A?.prototype.x, 'x' in A.prototype].join()", "true,false")?
+    verify_script("let i=0,a={x:1}; [delete a?.[(++i,'x')],i,'x' in a,delete (null)?.[i++],i].join()", "true,1,false,true,1")?
+    verify_script("let i=0,a={get b(){i++;return null}}; [delete a?.b?.[i++],i,delete a?.b?.x.y,i].join()", "true,1,true,2")?
+    verify_script("let a=Object.freeze({x:1}); delete a?.x", "false")?
+    verify_script("'use strict';let a=Object.freeze({x:1}); try{delete a?.x}catch(e){e.name}", "TypeError")?
+    verify_script("let n=0,o={f(){n++}}; [delete o?.f(),n,delete (null)?.f(),n].join()", "true,1,true,1")?
+}
+
 test "reference evaluation order, super and optional receivers" {
     verify_script("let o={x:1,f(){return this.x}}; (o?.f)()", "1")?
     verify_script("let n=0,s={get x(){n=n*10+2}},t={}; ({x:t[(n=1)]}=s); n", "12")?

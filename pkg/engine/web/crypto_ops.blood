@@ -10,34 +10,36 @@ priv fn salt_length(mut rt: js.Runtime, alg: js.Value, pss: bool) -> u32 fails {
     n.to_u32()
 }
 
-priv fn asym_signature(mut rt: js.Runtime, alg: js.Value, h: Handle, name: str, message: [u8]) -> js.Value fails { js.Throw } {
+priv fn asym_signature(mut rt: js.Runtime, alg: js.Value, h: SignatureKey, name: str, message: [u8]) -> js.Value fails { js.Throw } {
     let output: Vec<u8> = []
     if name.starts_with("RSA") {
         let pss = name == "RSA-PSS"
         let size = salt_length(mut rt, alg, pss)?
         let salt = random_bytes(mut rt, size.to_u64())?
         let blind = random_bytes(mut rt, 32)?
-        let k: view CryptoKey = rt.host.slots.crypto_key.at[h.ix]
+        let .Some(k) = signature_source(rt,h) else { fail rt.type_error("Inactive CryptoKey") }
         output = webcrypto.sign_rsa(k.material,k.hash,pss,message,salt,blind) catch {
             _ => fail win_error(mut rt, "OperationError", "RSA signing failed")
         }
     } else {
         let hash = if name == "ECDSA" { key_hash(mut rt, alg)? } else { "" }
-        output = webcrypto.sign_curve(rt.host.slots.crypto_key.at[h.ix].material,hash,message) catch {
+        let .Some(k) = signature_source(rt,h) else { fail rt.type_error("Inactive CryptoKey") }
+        output = webcrypto.sign_curve(k.material,hash,message) catch {
             _ => fail win_error(mut rt, "OperationError", "Signing failed")
         }
     }
     rt.bytes_object(move output, false)?
 }
-priv fn asym_verify(mut rt: js.Runtime, alg: js.Value, h: Handle, name: str, message: [u8], signature: [u8]) -> js.Value fails { js.Throw } {
+priv fn asym_verify(mut rt: js.Runtime, alg: js.Value, h: SignatureKey, name: str, message: [u8], signature: [u8]) -> js.Value fails { js.Throw } {
     if name.starts_with("RSA") {
         let pss = name == "RSA-PSS"
         let n = salt_length(mut rt, alg, pss)?
-        let k: view CryptoKey = rt.host.slots.crypto_key.at[h.ix]
+        let .Some(k) = signature_source(rt,h) else { fail rt.type_error("Inactive CryptoKey") }
         return js.Value.bool(webcrypto.verify_rsa(k.material,k.hash,pss,message,signature,n))
     }
     let hash = if name == "ECDSA" { key_hash(mut rt, alg)? } else { "" }
-    js.Value.bool(webcrypto.verify_curve(rt.host.slots.crypto_key.at[h.ix].material,hash,message,signature))
+    let .Some(k) = signature_source(rt,h) else { fail rt.type_error("Inactive CryptoKey") }
+    js.Value.bool(webcrypto.verify_curve(k.material,hash,message,signature))
 }
 
 priv fn agree_bits(mut rt: js.Runtime, alg: js.Value, h: Handle, bits: Option<u32>) -> Vec<u8> fails { js.Throw } {

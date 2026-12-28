@@ -1,0 +1,101 @@
+namespace web
+
+test "a dedicated worker reports uncanceled exceptions to its owner and keeps handling messages" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("""
+      var workersDone = [], failures = [];
+      var source = `
+        self.addEventListener('error', e => { if (e.message.includes('local')) e.preventDefault() });
+        self.onmessage = e => {
+          if (e.data === 'fail') throw new TypeError('forward');
+          if (e.data === 'resume') {
+            setTimeout(() => { throw new Error('local') }, 0);
+            setTimeout(() => postMessage('ok'), 10);
+          }
+        };
+      `;
+      for (const url of ['data:text/javascript,' + encodeURIComponent(source), URL.createObjectURL(new Blob([source], {type:'text/javascript'}))]) {
+        const w = new Worker(url);
+        w.onerror = e => {
+          failures.push(e instanceof ErrorEvent && e.message.includes('forward') && e.filename === url &&
+            e.error === null && e.cancelable && e.lineno > 0 && e.colno > 0);
+          e.preventDefault();
+          w.postMessage('resume');
+        };
+        w.onmessage = e => workersDone.push(e.data);
+        w.postMessage('fail');
+      }
+    """)?
+    assert worker_wait(mut p, "workersDone.join() === 'ok,ok' && failures.join() === 'true,true'")
+}
+
+test "collecting an unreachable unstarted channel releases its queued graph" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("(() => { const c = new MessageChannel(); c.port1.postMessage(new Uint8Array(8192)) })()")?
+    assert p.host.platform.mail_bytes >= 8192
+    let .Some(heap) = p.open_heap(0) else { assert false; return }
+    p.runtimes[heap.ix].collect()
+    p.runtimes[heap.ix].collect()
+    p.close_heap(heap)
+    assert p.host.platform.mail.len() == 0 && p.host.platform.mail_bytes == 0
+}
+
+test "a transferred port receives earlier and later posts in sequence" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("""
+      var received = [], c = new MessageChannel();
+      c.port1.postMessage('first');
+      var moved = structuredClone(c.port2, {transfer: [c.port2]});
+      moved.onmessage = e => received.push(e.data);
+      moved.start();
+      c.port1.postMessage('second');
+    """)?
+    assert worker_wait(mut p, "received.join() === 'first,second'")
+    assert p.host.platform.mail_bytes == 0
+}
+
+test "a frame can pass an unstarted port with queued messages and nested ports on to a worker" {
+    let p = input_page("<iframe srcdoc='<p>child</p>'></iframe>")?
+    defer p.close()
+    let _ = p.evaluate("""
+      var results = [], c = new MessageChannel(), d = new MessageChannel();
+      var frame = frames[0];
+      frame.eval(`onmessage = e => {
+        const p = e.data;
+        const worker = new Worker(URL.createObjectURL(new Blob([
+          'onmessage = e => { const p = e.data; p.onmessage = m => { if (m.ports.length) m.ports[0].postMessage("ack"); p.postMessage(m.data) }; p.postMessage("ready") }'
+        ], {type:'text/javascript'})));
+        worker.postMessage(p,[p]);
+      }`);
+      c.port1.onmessage = e => {
+        if (e.data === 'ready') c.port1.postMessage('late');
+        else results.push(e.data);
+      };
+      var ack = '';
+      d.port1.onmessage = e => { ack = e.data };
+      c.port1.postMessage('before');
+      frame.postMessage(c.port2, '*', [c.port2]);
+      c.port1.postMessage('init', [d.port2]);
+    """)?
+    assert worker_wait(mut p, "ack === 'ack' && results.join() === 'before,init,late'")
+    assert p.host.platform.mail_bytes == 0
+}
+
+test "closing an unstarted port drops its queue and a stale delivery cannot reach a detached port" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("""
+      var hits = [], a = new MessageChannel(), b = new MessageChannel();
+      a.port1.postMessage(new Uint8Array(8192));
+      a.port2.close();
+      b.port2.onmessage = () => hits.push('old');
+      b.port1.postMessage('kept');
+      var peer = structuredClone(b.port2, {transfer: [b.port2]});
+      peer.onmessage = e => hits.push(e.data);
+    """)?
+    assert worker_wait(mut p, "hits.join() === 'kept'")
+    assert p.host.platform.mail_bytes == 0
+}

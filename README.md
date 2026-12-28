@@ -1,3 +1,25 @@
+# Blood Browser · Spawn experiments
+
+This branch contains the experimental display and networking work for
+[BerkOS](https://two.alexcberk.com/), based on [Blood Browser v0.1.10](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.10).
+For the engine running on the public desktop, see the
+[berkos branch](https://github.com/alexcberk/blood-browser/tree/berkos).
+
+- [Display command](pkg/app/display.blood) and [web engine](pkg/engine/web/)
+  implement frame delivery, worker messaging and graphics integration.
+- [Live display](experiments/live/) contains the Linux guest adapter,
+  restricted loopback relay and WebGPU bridge.
+- [Direct port](experiments/port/) explores a freestanding Wasm worker
+  with JSPI and a host transport. [Local fixtures](experiments/spawn/)
+  cover native graphics and offline play.
+
+These are development sources. Some launchers need external guest images,
+host adapters or local game files. This branch does not ship those assets
+or provide a hosted relay. End-to-end live gameplay remains experimental.
+The installation instructions below describe upstream releases.
+
+---
+
 # [![Blood Browser by Context.dev](docs/assets/banner.png)](https://link.context.dev/blood)
 
 <p align="center">

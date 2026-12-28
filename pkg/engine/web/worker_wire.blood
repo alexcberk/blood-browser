@@ -16,10 +16,14 @@ priv struct WireNode {
     length: u32 = 0
     off: u64 = 0
     tag: u32 = 0
+    shared: u32 = NO_SLOT
     /// A WebAssembly module, or nothing.
     module: Vec<js.wasm.Module> = []
 }
 priv struct WireGraph {
+    // Only a local structured clone can copy a key from a same-origin peer.
+    key_target: u32 = NO_SLOT
+    keys: Vec<CryptoKey> = []
     media: Vec<WireMedia> = []
     canvases: Set<u32> = Set.new()
     geometry: Vec<WireGeometry> = []
@@ -104,17 +108,22 @@ priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth
                 }
             }
             js.CLASS_ARRAY_BUFFER => {
-                let .Some(s) = js.platform_span(rt, v) else { fail clone_error(mut rt) }
-                graph.bytes += s.2
-                if graph.bytes > 16777216 { fail clone_error(mut rt) }
-                node.scalar = rt.hidden(v,1)
-                node.data = rt.buffers[s.0].clone()
+                if rt.hidden(v,2) == js.TRUE {
+                    node.shared = send_block(mut rt,v)?
+                    graph.close = true
+                } else {
+                    let .Some(s) = js.platform_span(rt, v) else { fail clone_error(mut rt) }
+                    graph.bytes += s.2
+                    if graph.bytes > 16777216 { fail clone_error(mut rt) }
+                    node.scalar = rt.hidden(v,1)
+                    node.data = rt.buffers[s.0].clone()
+                }
             }
             js.CLASS_TYPED_ARRAY | js.CLASS_DATA_VIEW => {
-                let .Some(s) = js.platform_span(rt, v) else { fail clone_error(mut rt) }
+                let .Some(offset) = js.worker_offset(rt, v) else { fail clone_error(mut rt) }
                 let b = rt.hidden(v, 0)
                 node.length = wire_encode(mut rt, mut graph, b, depth + 1)?
-                node.off = s.1
+                node.off = offset
                 node.scalar = rt.hidden(v,2)
                 node.tag = rt.hidden(v, 3).ix()
             }
@@ -158,6 +167,19 @@ priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth
                 if r.cls == CLS_MESSAGE_PORT {
                     let .Some(index) = graph.ports.lookup(v.ix()) else { fail clone_error(mut rt) }
                     node.length = index
+                } else if r.cls == CLS_CRYPTO_KEY {
+                    if graph.key_target >= rt.host.documents() || rt.host.view.gone ||
+                        !frame_access(rt.host,graph.key_target,rt.host.at) { fail clone_error(mut rt) }
+                    let k = rt.host.slots.crypto_key.at[r.ix].clone()
+                    graph.bytes += k.bytes.len() + k.material.point.len() + k.material.secret.len()
+                    for part in k.material.rsa { graph.bytes += part.len() }
+                    if graph.bytes > 16777216 { fail clone_error(mut rt) }
+                    // These two JavaScript values belong to the source heap.
+                    k.metadata = js.UNDEFINED
+                    k.permissions = js.UNDEFINED
+                    k.material.prepared = .None
+                    node.length = graph.keys.len().to_u32()
+                    graph.keys.push(move k)
                 } else if r.cls == CLS_BLOB || r.cls == CLS_FILE {
                     let b: view Blob = rt.host.slots.blob.at[r.ix]
                     graph.bytes += b.data.len() + b.name.len() + b.mime.len()
@@ -226,6 +248,10 @@ priv fn wire_decode_ports(mut rt: js.Runtime, mut graph: WireGraph, ports: Vec<j
                 if node.tag == CLS_MESSAGE_PORT {
                     if node.length >= ports.len() { fail clone_error(mut rt) }
                     ports[node.length]
+                } else if node.tag == CLS_CRYPTO_KEY {
+                    if rt.host.at != graph.key_target || node.length >= graph.keys.len() { fail clone_error(mut rt) }
+                    let k = std.mem.replace(mut graph.keys[node.length],CryptoKey {})
+                    restore_key(mut rt,move k)?
                 } else if media_class(node.tag.to_u16()) {
                     // Views and files must exist before their containers.
                     js.UNDEFINED
@@ -247,6 +273,7 @@ priv fn wire_decode_ports(mut rt: js.Runtime, mut graph: WireGraph, ports: Vec<j
             }
             js.CLASS_ARRAY => rt.new_array_sized(node.length)
             js.CLASS_OBJECT => rt.new_object()
+            js.CLASS_ARRAY_BUFFER if node.shared != NO_SLOT => receive_block(mut rt,node.shared)?
             js.CLASS_ARRAY_BUFFER => {
                 let bytes = std.mem.take(mut node.data)
                 let buf = rt.bytes_object(move bytes, false)?
@@ -297,6 +324,11 @@ priv fn wire_decode_ports(mut rt: js.Runtime, mut graph: WireGraph, ports: Vec<j
     if values.is_empty() { js.UNDEFINED } else { values[0] }
 }
 namespace js
+
+pub fn worker_offset(rt: Runtime, v: Value) -> Option<u64> {
+    let .Some(s) = view_span(rt, v) else { return .None }
+    .Some(s.off)
+}
 
 pub fn worker_view(mut rt: Runtime, buf: Value, offset: u64, size: Value, tag: u32, data: bool) -> Value fails { Throw } {
     let p = rt.proto(if data { P_DATA_VIEW } else { P_INT8_ARRAY + tag })

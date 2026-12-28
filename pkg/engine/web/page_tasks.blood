@@ -144,10 +144,12 @@ pub fn reset_page(mut p: Page) {
 priv fn enter_heap(mut p: Page, ix: u32) {
     p.runtimes[ix].sync_hook = p.sync_hook
     lend_host(mut p.runtimes[ix].host, mut p.host)
+    exchange_blocks(mut p.runtimes[ix])
     switch_syntax(mut p.runtimes[ix],ix)
 }
 
 priv fn leave_heap(mut p: Page, ix: u32) {
+    exchange_blocks(mut p.runtimes[ix])
     switch_syntax(mut p.runtimes[ix],ix)
     if p.runtimes.len_linear() > 1 {
         let heap = p.runtimes[ix].serial

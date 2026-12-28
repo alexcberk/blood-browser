@@ -174,7 +174,11 @@ priv fn report_at(mut rt: js.Runtime, seen: js.Value, source: u32, move loc: Opt
         let init = ErrorEventInit { base: EventInit { cancelable: true }, message: "Script error.", error: js.NULL }
         let h = ErrorEvent_new(mut rt, "error", init)
         rt.host.slots.event.at[h.ix].only = world_number(rt)
-        if dispatch_event(mut rt, global, h, true) { rt.host.note("Script error."); tools_exception(mut rt, v, false) }
+        if dispatch_event(mut rt, global, h, true) {
+            worker_fault(mut rt.host, WorkerFault { message: "Script error.", filename: "" })
+            rt.host.note("Script error.")
+            tools_exception(mut rt, v, false)
+        }
         return
     }
     let text = if v.is_object() && !rt.terminated { preview(mut rt, v, 0) } else { rt.describe(v) }
@@ -193,6 +197,9 @@ priv fn report_at(mut rt: js.Runtime, seen: js.Value, source: u32, move loc: Opt
     let h = ErrorEvent_new(mut rt, "error", init)
     rt.host.slots.event.at[h.ix].only = world_number(rt)
     if dispatch_event(mut rt, global, h, true) {
+        if rt.host.platform.realm.worker_ix != NO_SLOT {
+            worker_fault(mut rt.host, WorkerFault { message: "Uncaught $text", filename: filename.clone(), line, column: col })
+        }
         // Where a script doesn't parse isn't in the error itself.
         rt.host.note(if rt.thrown == v && text.starts_with("SyntaxError") { "$text at $filename:$line:$col" } else { text })
         tools_exception(mut rt, v, false)

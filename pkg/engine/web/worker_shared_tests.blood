@@ -1,0 +1,115 @@
+namespace web
+
+priv fn shared_page() -> Page fails { std.sys.IoError } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    p.host.view.head = .Some(net.Head { status: 200, status_text: "OK", protocol: "h2", redirected: false, url: "https://example.test/", headers: [
+        net.Header { name: "cross-origin-opener-policy", value: "same-origin" },
+        net.Header { name: "cross-origin-embedder-policy", value: "require-corp" }
+    ] })
+    let _ = p.set_content("<p>isolated", "https://example.test/")
+    move p
+}
+
+test "an isolated page and its dedicated worker share one backing across messages" {
+    let p = shared_page()?
+    defer p.close()
+    assert p.evaluate("crossOriginIsolated && typeof SharedArrayBuffer === 'function'")? == "true"
+    let _ = p.evaluate("""
+        var historyOfMessages = [], a = new MessageChannel(), b = new MessageChannel();
+        var block = new SharedArrayBuffer(2080), value = new Int32Array(block,16,1);
+        Atomics.store(value,0,7);
+        var worker = new Worker(URL.createObjectURL(new Blob([`
+          onmessage = e => {
+            let [buffer,view,again] = e.data;
+            let [one,two] = e.ports;
+            const before = Atomics.add(view,0,4);
+            one.postMessage([crossOriginIsolated,buffer === again,view.buffer === buffer,before,buffer]);
+            two.onmessage = ev => {
+              const now = Atomics.load(view,0);
+              Atomics.store(view,0,now + 1);
+              two.postMessage([now,ev.data !== buffer,new Int32Array(ev.data,16,1)[0]]);
+            };
+          }
+        `], {type:'text/javascript'})));
+        a.port1.onmessage = e => {
+          historyOfMessages.push(...e.data.slice(0,4),e.data[4] !== block,Atomics.load(value,0));
+          new Int32Array(e.data[4],16,1)[0] = 19;
+          b.port1.postMessage(block);
+        };
+        b.port1.onmessage = e => {
+          historyOfMessages.push(...e.data,Atomics.load(value,0));
+          worker.terminate();
+        };
+        worker.postMessage([block,value,block],[a.port2,b.port2]);
+    """)?
+    assert worker_wait(mut p,"historyOfMessages.join() === 'true,true,true,7,true,11,19,true,20,20'")
+    assert p.host.platform.blocks.len() == 1 && p.host.platform.shared_bytes == 2080
+}
+
+test "an opaque data worker receives an owner's shared view but cannot send it back" {
+    let p = shared_page()?
+    defer p.close()
+    let _ = p.evaluate("""
+        var answer, block = new SharedArrayBuffer(2080), view = new Int32Array(block);
+        var child = new Worker('data:text/javascript,' + encodeURIComponent(`
+          onmessage = e => {
+            const shared = e.data;
+            Atomics.store(shared,1,27);
+            try { postMessage(shared.buffer) }
+            catch (err) { postMessage([origin,crossOriginIsolated,typeof SharedArrayBuffer,err.name]); }
+          };
+        `));
+        child.onmessage = e => answer = e.data.join();
+        child.postMessage(view);
+    """)?
+    assert worker_wait(mut p,"answer === 'null,false,undefined,DataCloneError' && Atomics.load(view,1) === 27")
+}
+
+test "the shared memory constructor needs isolation and shared blocks are never transferable" {
+    let p = input_page("")?
+    defer p.close()
+    assert p.evaluate("!crossOriginIsolated && typeof SharedArrayBuffer === 'undefined'")? == "true"
+    let q = shared_page()?
+    defer q.close()
+    let _ = q.evaluate("""
+        var b = new SharedArrayBuffer(4), alias = structuredClone(b), refused = '';
+        new Uint8Array(alias)[0] = 55;
+        try { new MessageChannel().port1.postMessage(b,[b]); } catch(e) { refused = e.name; }
+    """)?
+    assert q.evaluate("refused === 'DataCloneError' && b !== alias && new Uint8Array(b)[0] === 55")? == "true"
+}
+
+test "a worker waiting on an offset view wakes on its owner's matching byte" {
+    let p = shared_page()?
+    defer p.close()
+    let _ = p.evaluate("""
+        var shared = new SharedArrayBuffer(2080), words = new Int32Array(shared), wakes = [];
+        var worker = new Worker('data:text/javascript,' + encodeURIComponent(`
+          onmessage = e => {
+            const view = e.data;
+            Atomics.waitAsync(view,1,0,1000).value.then(s => postMessage([s,view[1]]));
+            postMessage('ready');
+          };
+        `));
+        worker.onmessage = e => {
+          if (e.data !== 'ready') { wakes.push(...e.data); return; }
+          Atomics.store(words,5,77);
+          wakes.push(Atomics.notify(words,1),Atomics.notify(words,5,0),
+                     Atomics.notify(words,5),Atomics.notify(words,5));
+        };
+        worker.postMessage(new Int32Array(shared,16,2));
+    """)?
+    assert worker_wait(mut p,"wakes.join() === '0,0,1,0,ok,77'")
+    assert p.host.platform.waits.len() == 0
+}
+
+test "a finite atomic wait times out without a subsequent notification" {
+    let p = shared_page()?
+    defer p.close()
+    let _ = p.evaluate("""
+        var words = new Int32Array(new SharedArrayBuffer(4)), result;
+        Atomics.waitAsync(words,0,0,10).value.then(s => result = s);
+    """)?
+    assert worker_wait(mut p,"result === 'timed-out' && Atomics.notify(words,0) === 0")
+    assert p.host.platform.waits.len() == 0
+}

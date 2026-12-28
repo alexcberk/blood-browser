@@ -1,0 +1,76 @@
+namespace web
+
+// A shared memory notification belongs to a byte position in a backing
+// store. The promise itself may only be settled by the heap that made it.
+priv const ATOMIC_TASK: u32 = 0x71000000
+priv const ATOMIC_MASK: u32 = 0x00ffffff
+priv struct AtomicWait {
+    task: u32
+    block: u32
+    doc: u32
+    pos: u64
+    until: u64
+    promise: js.Root
+    signaled: bool = false
+}
+
+priv fn atomic_block(rt: js.Runtime, buffer: js.Value) -> Option<u32> {
+    let index = rt.hidden(buffer,0).ix()
+    for slot in rt.host.dom.shared_slots {
+        if slot.index == index { return .Some(slot.block) }
+    }
+    .None
+}
+
+pub fn atomic_sleep(mut rt: js.Runtime, buffer: js.Value, pos: u64, timeout: f64, promise: js.Value) -> bool fails { js.Throw } {
+    if !rt.host.o.scripts { return false }
+    let block = atomic_block(rt,buffer) ?? (send_block(mut rt,buffer) ?? return false)
+    if rt.host.platform.waits.len() >= 4096 { fail rt.range_error("Too many pending atomic waits") }
+    let task = ATOMIC_TASK
+    loop {
+        rt.host.platform.wait_id = rt.host.platform.wait_id.wrapping_add(1) & ATOMIC_MASK
+        task = ATOMIC_TASK | rt.host.platform.wait_id
+        if !rt.host.platform.waits.any({ w => w.task == task }) { break }
+    }
+    let until = std.u64.MAX
+    if timeout.is_finite() {
+        let ms = std.num.min(timeout.ceil(),4294967295.0).to_u32()
+        rt.host.schedule(.Platform,task,ms,false)
+        until = rt.host.scheduler.alarms[rt.host.scheduler.alarms.len()-1].at
+    }
+    let root = rt.root(promise)
+    let doc = rt.host.at
+    rt.host.platform.waits.push(AtomicWait { task, block, doc, pos, until, promise:root })
+    true
+}
+
+pub fn atomic_notify(mut rt: js.Runtime, buffer: js.Value, pos: u64, count: u64) -> Option<u64> {
+    let block = atomic_block(rt,buffer) ?? return .None
+    let t = now()
+    let woken = 0u64
+    for i in 0..rt.host.platform.waits.len() {
+        if woken == count { break }
+        let w = rt.host.platform.waits[i]
+        if w.block != block || w.pos != pos || w.signaled || w.until <= t { continue }
+        if w.doc >= rt.host.documents() || frame_view(rt.host,w.doc).gone { continue }
+        rt.host.platform.waits[i].signaled = true
+        if w.until != std.u64.MAX {
+            rt.host.scheduler.alarms.retain { a => a.kind != .Platform || a.handle != w.task }
+        }
+        rt.host.schedule(.Platform,w.task,0,false)
+        let last = rt.host.scheduler.alarms.len()-1
+        rt.host.scheduler.alarms[last].doc = w.doc
+        woken += 1
+    }
+    .Some(woken)
+}
+
+priv fn settle_atomic(mut rt: js.Runtime, task: u32) {
+    let i = rt.host.platform.waits.find_index({ w => w.task == task }) ?? return
+    let w = rt.host.platform.waits.remove(i) ?? return
+    if w.doc != rt.host.at || !rt.owns(w.promise) { return }
+    let promise = rt.rooted(w.promise)
+    let text = rt.str(if w.signaled { "ok" } else { "timed-out" })
+    rt.resolve(promise,text)
+    rt.unroot(w.promise)
+}

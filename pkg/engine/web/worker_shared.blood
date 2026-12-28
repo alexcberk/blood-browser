@@ -1,0 +1,125 @@
+namespace web
+
+/// A data worker may use memory received from an isolated creator. Its own
+/// opaque global cannot create a buffer or send one back.
+priv fn can_send_shared(h: Host) -> bool {
+    if h.doc.url.starts_with("data:") { return false }
+    permits_shared_memory(h)
+}
+
+priv fn install_shared_memory(mut rt: js.Runtime) {
+    if can_send_shared(rt.host) { return }
+    let key = rt.key("SharedArrayBuffer")
+    let _ = try rt.delete(rt.global(),key)
+}
+
+priv fn sharing_document(h: Host) -> u32 {
+    let at = h.at
+    for _ in 0..18 {
+        let ix = h.platform.workers.find_index({ w => w.doc == at }) ?? return at
+        let w: view WorkerInfo = h.platform.workers[ix]
+        if w.shared || w.service != NO_SLOT || w.stopped || w.owner >= h.documents() { return NO_SLOT }
+        if !(w.url.starts_with("data:") || w.url.starts_with("blob:")) { return NO_SLOT }
+        at = w.owner
+    }
+    NO_SLOT
+}
+
+priv fn isolated_frame(h: Host, doc: u32, up: u32) -> bool {
+    let v: view View = frame_view(h, doc)
+    if !v.owner.is_some() { return false }
+    let attr = Element_get_attribute(frame_tree(h, up), v.owner, "allow") ?? ""
+    let same = frame_origin(h, doc) != "null" && frame_origin(h, up) == frame_origin(h, doc)
+    for field in attr.split(";") {
+        let rule = field.trim().ascii_lower_str()
+        if rule == "cross-origin-isolated" { return true }
+        if rule.starts_with("cross-origin-isolated ") {
+            let origins = rule[22..].trim()
+            return has_word(origins,"*") || (same && has_word(origins,"'self'")) ||
+                (frame_origin(h, doc) != "null" && has_word(origins,frame_origin(h, doc)))
+        }
+    }
+    same
+}
+
+priv fn permits_shared_memory(h: Host) -> bool {
+    let doc = sharing_document(h)
+    if doc == NO_SLOT { return false }
+    for _ in 0..MAX_FRAME_DEPTH + 1 {
+        let v: view View = frame_view(h, doc)
+        if v.gone { return false }
+        let up = v.parent
+        if v.head is .Some(head) {
+            if embedder_policy(v.head) == "" { return false }
+            for field in header_values(head,"permissions-policy") {
+                for rule in field.split(",") {
+                    if rule.trim().starts_with("cross-origin-isolated") && rule.trim() != "cross-origin-isolated=*" { return false }
+                }
+            }
+            if up == NO_SLOT {
+                let policy = header(head, "cross-origin-opener-policy")
+                return policy[..policy.find(";") ?? policy.len()].trim() == "same-origin"
+            }
+        } else if up == NO_SLOT { return false }
+        if !isolated_frame(h, doc, up) { return false }
+        doc = up
+    }
+    false
+}
+
+/// The event loop runs one heap at a time. The active heap owns the bytes
+/// while executing. The page owns them between tasks and during frame switches.
+priv struct SharedBlock {
+    owner: u32
+    data: Vec<u8> = []
+}
+priv struct SharedSlot {
+    block: u32
+    index: u32
+    root: js.Root
+}
+
+priv fn exchange_blocks(mut rt: js.Runtime) {
+    for slot in rt.host.dom.shared_slots {
+        std.mem.swap(mut rt.buffers[slot.index], mut rt.host.platform.blocks[slot.block].data)
+    }
+}
+
+priv fn send_block(mut rt: js.Runtime, b: js.Value) -> u32 fails { js.Throw } {
+    if !can_send_shared(rt.host) || !rt.hidden(b,1).is_undefined() { fail clone_error(mut rt) }
+    let index = rt.hidden(b,0).ix()
+    for slot in rt.host.dom.shared_slots { if slot.index == index { return slot.block } }
+    let n = rt.buffers[index].len()
+    let block = rt.host.platform.blocks.len().to_u32()
+    if block >= 512 || rt.host.platform.shared_bytes + n > 67108864 { fail clone_error(mut rt) }
+    let owner = sharing_document(rt.host)
+    rt.host.platform.blocks.push(SharedBlock { owner })
+    rt.host.platform.shared_bytes += n
+    let root = rt.root(b)
+    rt.host.dom.shared_slots.push(SharedSlot { block, index, root })
+    block
+}
+
+priv fn receive_block(mut rt: js.Runtime, block: u32) -> js.Value fails { js.Throw } {
+    if block >= rt.host.platform.blocks.len() || !permits_shared_memory(rt.host) { fail clone_error(mut rt) }
+    let owner = rt.host.platform.blocks[block].owner
+    let doc = sharing_document(rt.host)
+    if owner != doc && (frame_top(rt.host,owner) != frame_top(rt.host,doc) || frame_origin(rt.host,owner) == "null" ||
+        frame_origin(rt.host,owner) != frame_origin(rt.host,doc)) { fail clone_error(mut rt) }
+    for slot in rt.host.dom.shared_slots {
+        if slot.block == block {
+            let held = rt.rooted(slot.root)
+            return js.structured_clone(mut rt,held)?
+        }
+    }
+    let size = rt.host.platform.blocks[block].data.len()
+    if size + rt.buffer_bytes > rt.heap_limit { fail clone_error(mut rt) }
+    let result = js.wasm_buffer(mut rt,0,true)?
+    let index = rt.hidden(result,0).ix()
+    std.mem.swap(mut rt.buffers[index], mut rt.host.platform.blocks[block].data)
+    rt.buffer_bytes += size
+    rt.charge(size)
+    let root = rt.root(result)
+    rt.host.dom.shared_slots.push(SharedSlot { block, index, root })
+    result
+}

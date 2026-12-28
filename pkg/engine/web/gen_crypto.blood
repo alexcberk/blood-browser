@@ -261,7 +261,7 @@ priv fn crypto_16_do(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let v0 = web.bind.arg(rt, a, 0)
     let x0: js.Value = v0
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: web.Handle = web.bind.to_slot(mut rt, v1, web.CLS_CRYPTO_KEY, web.CLS_CRYPTO_KEY)?
+    let x1: web.SignatureKey = web.signature_key(mut rt, v1)?
     let v2 = web.bind.arg(rt, a, 2)
     let x2: js.Value = web.bind.to_buffer(mut rt, v2, "BufferSource")?
     rt.ret = web.SubtleCrypto_sign(mut rt, x0, x1, x2)?
@@ -275,7 +275,7 @@ priv fn crypto_17_do(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let v0 = web.bind.arg(rt, a, 0)
     let x0: js.Value = v0
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: web.Handle = web.bind.to_slot(mut rt, v1, web.CLS_CRYPTO_KEY, web.CLS_CRYPTO_KEY)?
+    let x1: web.SignatureKey = web.signature_key(mut rt, v1)?
     let v2 = web.bind.arg(rt, a, 2)
     let x2: js.Value = web.bind.to_buffer(mut rt, v2, "BufferSource")?
     let v3 = web.bind.arg(rt, a, 3)

@@ -158,6 +158,8 @@ class Gen:
         if want == 'js.Value' and c != 'js.Value':
             return v
         if want != c:
+            if k == 'iface' and n == 'CryptoKey' and want == 'SignatureKey':
+                return 'web.signature_key(mut rt, %s)?' % v
             if want.startswith('Option<') and not c.startswith('Option<') and c not in SENTINEL:
                 return '.Some(%s)' % self.conv(t, v, want[7:-1])
             if want == 'Atom' and c == 'str':

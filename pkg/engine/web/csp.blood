@@ -6,14 +6,13 @@
 namespace web
 
 pub struct CspRule { name: str, sources: Vec<str> }
-pub struct CspPolicy { report: bool, rules: Vec<CspRule> }
+pub struct CspPolicy { report: bool, original: str, rules: Vec<CspRule> }
 
 /// Something a policy didn't let happen, on its way to the page as an event.
 pub struct CspBreach {
     directive: str
-    policy: str
+    policy: u64
     blocked: str
-    report: bool
     node: base.NodeId
     line: u32 = 0
     /// The start of the text it was about.
@@ -24,7 +23,7 @@ pub struct CspBreach {
 priv fn csp_parse(values: Vec<str>, report: bool, mut out: Vec<CspPolicy>) {
     for value in values {
         for text in value.split(",") {
-            let p = CspPolicy { report, rules: [] }
+            let p = CspPolicy { report, original: base.own(text.trim()), rules: [] }
             for part in text.split(";") {
                 let words: Vec<str> = []
                 for w in part.split_whitespace() { words.push(base.own(w)) }
@@ -180,7 +179,7 @@ priv fn csp_url_from(mut h: Host, name: str, url: str, own: net.CspOrigin, node:
         if report { end = " The policy is report-only, so the violation has been logged but no further action has been taken." }
         csp_say(mut h, if report { "info" } else { "error" }, "$what the following Content Security Policy directive: \"$text\".$note$end", visible)
         let short = if redirected && name == "script-src" { visible.clone() } else if u.scheme is "http" | "https" | "ws" | "wss" { strip_fragment(url) } else { u.scheme.clone() }
-        csp_breach(mut h, name, text, short, report, base.NO_NODE)
+        csp_breach(mut h, name, i, short, base.NO_NODE)
     }
     if !ok && !quiet && h.tools.on && u.scheme is "http" | "https" {
         let kind = match name {
@@ -231,7 +230,7 @@ priv fn csp_inline(mut h: Host, name: str, node: base.NodeId, text: str) -> bool
         if used == "default-src" { more.push(" Note also that '${if name.starts_with("style") { "style-src" } else { "script-src" }}' was not explicitly set, so 'default-src' is used as a fallback.") }
         let end = if report { "The policy is report-only, so the violation has been logged but no further action has been taken." } else { "The action has been blocked." }
         csp_say(mut h, if report { "info" } else { "error" }, "$what violates the following Content Security Policy directive '$all'. Either the 'unsafe-inline' keyword, a hash ('sha256-$sum'), or a nonce ('nonce-...') is required to enable inline execution.$more $end", h.doc.url)
-        csp_breach(mut h, name, all, "inline", report, node)
+        csp_breach(mut h, name, i, "inline", node)
     }
     ok
 }
@@ -255,7 +254,7 @@ pub fn csp_worker_source(mut h: Host, url: str) -> bool {
         let what = "Creating a worker from '$url' violates"
         let msg = if report { "$what the following Content Security Policy directive: \"$all\". The policy is report-only, so the violation has been logged but no further action has been taken." } else { "$what the following Content Security Policy directive: \"$all\". Note that '$scheme' is required to enable this scheme. The action has been blocked." }
         csp_say(mut h, if report { "info" } else { "error" }, msg, url)
-        csp_breach(mut h, "worker-src", all, scheme[..scheme.len() - 1], report, base.NO_NODE)
+        csp_breach(mut h, "worker-src", i, scheme[..scheme.len() - 1], base.NO_NODE)
     }
     ok
 }
@@ -288,7 +287,7 @@ pub fn csp_eval(mut rt: js.Runtime) -> Option<str> {
         let start = "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: "
         let url = rt.host.doc.url.clone()
         csp_say(mut rt.host, if report { "info" } else { "error" }, "$start\"$all\".\n${if report { "The policy is report-only, so the violation has been logged but no further action has been taken." } else { " The action has been blocked." }}", url)
-        csp_breach(mut rt.host, "script-src", all, "eval", report, base.NO_NODE)
+        csp_breach(mut rt.host, "script-src", i, "eval", base.NO_NODE)
         if !report && out.is_none() { out = .Some("$start$all\".\n") }
     }
     out
@@ -296,10 +295,11 @@ pub fn csp_eval(mut rt: js.Runtime) -> Option<str> {
 
 priv const CSP_BREACHES: u64 = 256
 
-priv fn csp_breach(mut h: Host, name: str, policy: str, blocked: str, report: bool, node: base.NodeId) {
+priv fn csp_breach(mut h: Host, name: str, policy: u64, blocked: str, node: base.NodeId) {
+    let report = h.view.csp[policy].report
     if h.tools.on { h.tools.events.push(.Issue { doc: h.at, directive: base.own(name), blocked: base.own(blocked), report }) }
     if !h.o.scripts || h.view.csp_told.len() >= CSP_BREACHES { return }
-    h.view.csp_told.push(CspBreach { directive: base.own(name), policy: base.own(policy), blocked: base.own(blocked), report, node, line: if h.doc.script_node == node && node.is_some() { h.doc.script_row + 1 } else { 0 } })
+    h.view.csp_told.push(CspBreach { directive: base.own(name), policy, blocked: base.own(blocked), node, line: if h.doc.script_node == node && node.is_some() { h.doc.script_row + 1 } else { 0 } })
     h.schedule(.Breach, h.view.csp_told.len().to_u32() - 1, 0, false)
 }
 
@@ -307,12 +307,14 @@ priv fn csp_breach(mut h: Host, name: str, policy: str, blocked: str, report: bo
 priv fn csp_event(mut rt: js.Runtime, i: u32) {
     if i >= rt.host.view.csp_told.len() { return }
     let b = rt.host.view.csp_told[i].clone()
+    if b.policy >= rt.host.view.csp.len() { return }
+    let policy: view CspPolicy = rt.host.view.csp[b.policy]
     let at = if b.node.is_some() && connected(rt.host.doc, b.node) { b.node } else { rt.host.doc.root }
     let target = if rt.host.platform.realm.worker_cls != 0 { unwrap(rt, rt.global()) } else { node_target(rt.host.doc, at) }
     let place = strip_fragment(rt.host.doc.url)
     let init = SecurityPolicyViolationEventInit { base: EventInit { bubbles: true, composed: true }, document_uri: place.clone(), source_file: if b.line > 0 { place } else { "" }
-        blocked_uri: b.blocked.clone(), violated_directive: b.directive.clone(), effective_directive: b.directive.clone(), original_policy: b.policy.clone()
-        sample: b.sample.clone(), disposition: if b.report { "report" } else { "enforce" }, line_number: b.line, status_code: 200 }
+        blocked_uri: b.blocked.clone(), violated_directive: b.directive.clone(), effective_directive: b.directive.clone(), original_policy: policy.original.clone()
+        sample: b.sample.clone(), disposition: if policy.report { "report" } else { "enforce" }, line_number: b.line, status_code: 200 }
     let h = SecurityPolicyViolationEvent_new(mut rt, "securitypolicyviolation", init)
     let _ = dispatch_event(mut rt, target, h, true)
 }

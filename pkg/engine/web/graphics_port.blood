@@ -1,0 +1,75 @@
+/// An optional display driver for a local interactive session. Use distinct
+/// identifiers for replacement documents as well as for frames and workers.
+namespace web
+
+pub struct GraphicsPacket {
+    pub owner: u32
+    pub text: str
+    pub data: Vec<u8> = []
+}
+
+pub struct GraphicsPort {
+    pub driver: str = ""
+    pub realm: u32 = 0
+    pub sent: u64 = 0
+    pub outbox: Vec<GraphicsPacket> = []
+    pub inbox: Vec<GraphicsPacket> = []
+    pub faults: u32 = 0
+}
+
+priv fn graphics_bytes(rt: js.Runtime, value: js.Value) -> Option<Vec<u8>> {
+    let (ix, start, count) = rt.buffer_span(value)?
+    if count > 16777216 { return .None }
+    .Some(rt.buffers[ix].slice(start,start+count))
+}
+
+priv fn graphics_native(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool {
+    let a = js.Args { base, argc }
+    let owner = rt.hidden(rt.callee(a), 2).as_int().to_u32()
+    rt.ret = js.UNDEFINED
+    if id == 1 {
+        let i = rt.host.graphics.inbox.find_index({ p => p.owner == owner }) ?? return true
+        let packet = rt.host.graphics.inbox.remove(i) ?? return true
+        if packet.data.is_empty() { rt.ret = rt.str(packet.text) }
+        else { rt.ret = rt.bytes_object(move packet.data, false) catch { js.Throw { v } => return rt.threw(v) } }
+        return true
+    }
+    rt.ret = js.FALSE
+    if argc < 1 || !rt.arg(a, 0).is_string() || rt.host.graphics.outbox.len() >= 4096 { return true }
+    let text = rt.to_utf8(rt.arg(a, 0))
+    if text.len() > 1048576 { return true }
+    let data: Vec<u8> = []
+    if argc > 1 && !rt.arg(a, 1).is_undefined() {
+        let value = rt.arg(a, 1)
+        // A same-origin writer can pass a view from its own frame.
+        let bytes = if far_open(mut rt,value) is .Some(visit) {
+            let copy = graphics_bytes(rt,visit.value)
+            far_close(mut rt,visit)
+            move copy
+        } else { graphics_bytes(rt,value) }
+        let .Some(copy) = move bytes else { return true }
+        data = move copy
+    }
+    let n = text.len() + data.len()
+    if rt.host.graphics.sent + n > 33554432 { return true }
+    rt.host.graphics.sent += n
+    rt.host.graphics.outbox.push(GraphicsPacket { owner, text: move text, data: move data })
+    rt.ret = js.TRUE
+    true
+}
+
+priv fn install_graphics(mut rt: js.Runtime) {
+    if rt.host.graphics.driver.is_empty() || rt.host.graphics.realm >= 1024 { return }
+    let module = rt.add_mod(js.NativeMod { f: graphics_native })
+    rt.host.graphics.realm += 1
+    let owner = js.Value.int(rt.host.graphics.realm.to_i32())
+    let write = rt.new_native_with(module, 0, "submit", 2, [owner])
+    let read = rt.new_native_with(module, 1, "poll", 0, [owner])
+    rt.define_global("__displayWrite", write)
+    rt.define_global("__displayRead", read)
+    let library = rt.host.graphics.driver.clone()
+    let _ = rt.eval_script(library, "blood:graphics") catch { js.Throw { v } => {
+        rt.host.graphics.faults += 1
+        js.UNDEFINED
+    } }
+}

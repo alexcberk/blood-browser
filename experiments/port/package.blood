@@ -1,0 +1,14 @@
+Package {
+    name: "berkweb"
+    entry: "berkweb.call"
+    ffi: Ffi {
+        symbols: ["browser_run","berkos_output","berkos_exchange","berkos_random","berkos_dns","berkos_open","berkos_send","berkos_read","berkos_close","berkos_ready"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+    deps: [
+        Dep { name: "base" }, Dep { name: "engine" }
+        Dep { name: "net" }
+        Dep { name: "netio", caps: [.Clock,.Net,.Fs,.Process,.Env,.Random,.Scheduler] }
+        Dep { name: "raster" }, Dep { name: "fonts" }
+    ]
+}

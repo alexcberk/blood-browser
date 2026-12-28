@@ -1,0 +1,72 @@
+/// The web worker owns a bounded set of relayed TCP streams. Blood retains
+/// the TLS endpoint, HTTP state, WebSockets and browser security decisions.
+namespace berkweb
+
+priv shareable extern service BrowserHost {
+    fn random(mut out: [u8]) = "berkos_random"
+    fn dns(name: [u8]) -> u32 = "berkos_dns"
+    fn open(ip: u32, port: u32) -> i32 = "berkos_open"
+    fn send(fd: i32, src: [u8]) -> i32 = "berkos_send"
+    fn read(fd: i32, mut dst: [u8]) -> i32 = "berkos_read"
+    fn close(fd: i32) = "berkos_close"
+    fn ready(fd: i32) -> i32 = "berkos_ready"
+}
+
+priv layer PortRandom: std.sys.Random needs { BrowserHost } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out = Vec.filled(n,0u8)
+        BrowserHost.random(mut out)
+        out
+    }
+}
+
+priv fn denied() -> std.sys.IoError { std.sys.io(.Denied,"web socket grant") }
+priv fn wire_count(n: i32) -> u64 fails { std.sys.IoError } {
+    if n == -1 { fail std.sys.io(.WouldBlock,"web stream") }
+    if n < 0 { fail std.sys.io(.BrokenPipe,"web stream") }
+    n.to_u64()
+}
+
+priv layer PortNet: std.sys.Net needs { BrowserHost } {
+    fn socket(_family: std.sys.IpFamily, _kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn accept(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { fail denied() }
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        let .V4 { ip, port } = addr else { fail denied() }
+        if port != 443 { fail denied() }
+        let fd = BrowserHost.open(ip.bits(),port.to_u32())
+        if fd < 3 || fd >= 35 { fail denied() }
+        .Connected { fd: std.os.from_raw(fd) }
+    }
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } { () }
+    fn set_nonblocking(_fd: std.os.Fd, on: bool) fails { std.sys.IoError } { if !on { fail denied() } }
+    fn local_port(_fd: std.os.Fd) -> u16 fails { std.sys.IoError } { fail denied() }
+    fn send(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail denied() }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        wire_count(BrowserHost.send(fd.borrow().raw_fd(),tx.view_range(from,tx.len())))?
+    }
+    fn send_vectored2(_fd: std.os.Fd, _a: [u8], _b: [u8]) -> u64 fails { std.sys.IoError } { fail denied() }
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } { .None }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, spare: u64) -> u64 fails { std.sys.IoError } {
+        let raw = fd.borrow().raw_fd()
+        let ready = BrowserHost.ready(raw)
+        if ready == 0 { fail std.sys.io(.WouldBlock,"web stream") }
+        let bytes = Vec.filled(std.num.min(spare,65536),0u8)
+        let n = wire_count(BrowserHost.read(raw,mut bytes))?
+        if n > bytes.len() { fail denied() }
+        into.push_bytes(bytes.view_range(0,n))
+        n
+    }
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        let n = BrowserHost.ready(fd.borrow().raw_fd())
+        if n > 0 { n.to_u64() } else { 0 }
+    }
+    fn shutdown_write(_fd: std.os.Fd) fails { std.sys.IoError } { fail denied() }
+    fn bind(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError } { fail denied() }
+    fn send_to(_fd: std.os.Fd, _addr: std.sys.SocketAddr, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail denied() }
+    fn recv_from(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { fail denied() }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { BrowserHost.close(std.os.into_raw(move fd)) }
+}

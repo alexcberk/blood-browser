@@ -1,0 +1,106 @@
+namespace berkweb
+
+priv extern service Display {
+    fn output(kind: u32, owner: u32, text: [u8], data: [u8]) = "berkos_output"
+    fn exchange(mut input: [u8]) -> i32 = "berkos_exchange"
+}
+
+priv fn send(kind: u32, owner: u32, text: str, bytes: [u8]) needs { Display } {
+    let label = std.bytes.Bytes.new()
+    label.push_str(text)
+    Display.output(kind,owner,label,bytes)
+}
+
+@export("browser_run")
+pub fn call(project: u32, font: [u8], ca: [u8], driver: [u8], width: u32, height: u32) -> u32 {
+    provide { Display, BrowserHost } {
+        provide { PortRandom, PortNet, std.sys.Clock.Live, std.sys.Poll.Test, std.sys.Fs.Empty, std.sys.TlsRoots.Empty, std.sys.Process.Test } {
+            render(project,font,ca,driver,width,height)
+        }
+    }
+}
+
+priv fn render(project: u32, font: [u8], ca: [u8], driver: [u8], width: u32, height: u32) -> u32 needs {
+    Display, BrowserHost, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.TlsRoots
+} {
+    if width < 300 || width > 960 || height < 180 || height > 640 { return 1 }
+    if font.len == 0 || font.len > 262144 || ca.len == 0 || ca.len > 1048576 || driver.len > 524288 { return 2 }
+    let url = project_url(project) ?? return 3
+    let source = std.text.from_utf8_slice(driver) ?? return 4
+    let .Ok((io,port)) = move (try net.live(ca)) else { return 5 }
+    defer net.close_port(move port)
+    let p = web.Page.open(move io, web.PageOptions {
+        width: width.to_f32(), height: height.to_f32(), scripts: true, visuals: true, styles: true
+        settle_ms: 10000, observe_wait: true
+    })
+    defer p.close()
+    p.host.font.enabled = false
+    p.host.font.phase = .Ready
+    p.host.db.add_file("berkos.ttf", std.slice.to_vec(font))
+    p.host.graphics.driver = source
+    let end = web.deadline_in(1800000)
+    p.host.deadline = end
+    p.host.navigate(url,"")
+    let frame = false
+    let first = true
+    let request = web.deadline_in(30000)
+    let input = std.bytes.Bytes.new()
+    let buf = Vec.filled(65536,0u8)
+    let logs: u64 = 0
+    let notes: u64 = 0
+    while std.perf.now_ns() < end {
+        for question in port.questions() {
+            let row = BrowserHost.dns(question.1)
+            let addresses: Vec<std.sys.IpAddr> = []
+            if row != 0 { addresses.push(.V4(std.sys.Ipv4Addr.from_bits(row))) }
+            port.io.conn_resolved(question.0, addresses)
+        }
+        let mask: u32 = 0
+        for i in 0..32 {
+            if BrowserHost.ready(i.to_i32()+3) != 0 { mask = mask | (1u32 << i.to_u32()) }
+        }
+        port.turn(mut p.host.io,mask)
+        let until = web.deadline_in(5)
+        for _ in 0..96 {
+            if p.pump_ready(until) != 0 || std.perf.now_ns() >= until { break }
+        }
+        if first {
+            if p.host.view.error is .Some(e) { send(3,0,"navigation ${std.text.show(e.kind)}",[]); return 6 }
+            if std.perf.now_ns() >= request { return 10 }
+            if p.host.view.head is .Some(head) {
+                send(3,0,"http ${head.status}",[])
+                first = false
+                frame = true
+            }
+        }
+        if !p.host.graphics.outbox.is_empty() {
+            let packets = std.mem.take(mut p.host.graphics.outbox)
+            p.host.graphics.sent = 0
+            for packet in packets {
+                send(if packet.owner == 0 { 3 } else { 2 },packet.owner,packet.text,packet.data)
+            }
+        }
+        while notes < p.host.notes.len() && notes < 40 {
+            send(3,0,"page${display_diagnostic(p.host.notes[notes])}",[])
+            notes += 1
+        }
+        while logs < p.host.platform.output.len() && logs < 150 {
+            let msg = display_diagnostic(p.host.platform.output[logs].text)
+            if !msg.is_empty() { send(3,0,"console$msg",[]) }
+            logs += 1
+        }
+        if frame {
+            let shot = p.screenshot(web.ShotOptions {}) ?? return 7
+            Display.output(1,0,[],shot.px)
+            frame = false
+        }
+        let size = Display.exchange(mut buf)
+        if size < 0 { return 0 }
+        if size.to_u64() > buf.len() { return 8 }
+        if size > 0 {
+            input.push_bytes(buf.view_range(0,size.to_u64()))
+            if !display_packets(mut p,mut input,mut frame) { return 9 }
+        }
+    }
+    0
+}

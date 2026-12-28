@@ -69,7 +69,7 @@ priv fn atomic_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } 
         let same = (x & mask) == old
         let sleep = same && !(timeout <= 0.0)
         rt.define(result, async_key, Value.bool(sleep))
-        let status = if sleep { queue_waiter(mut rt, shared_owner(rt, buffer), span.off + pos, timeout) }
+        let status = if sleep { queue_waiter(mut rt, shared_owner(rt, buffer), span.off + pos, timeout)? }
             else { rt.str(if same { "timed-out" } else { "not-equal" }) }
         rt.define(result, js.sym.VALUE, status)
         return result
@@ -88,10 +88,11 @@ priv fn atomic_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } 
 
 /// Pending waits are traced through the shared buffer. Without a host
 /// timer pump, finite timeouts are observed on the next notification.
-priv fn queue_waiter(mut rt: Runtime, buffer: Value, pos: u64, timeout: f64) -> Value {
+priv fn queue_waiter(mut rt: Runtime, buffer: Value, pos: u64, timeout: f64) -> Value fails { Throw } {
+    let promise = rt.new_promise()
+    if web.atomic_sleep(mut rt,buffer,pos,timeout,promise)? { return promise }
     let queue = rt.hidden(buffer, 3)
     if queue.is_undefined() { queue = rt.new_array([]); rt.set_hidden(buffer, 3, queue) }
-    let promise = rt.new_promise()
     let deadline = if timeout.is_nan() { js.num.INF } else { rt.host.io.now_ms() + timeout }
     rt.array_push(queue, Value.uint(pos))
     rt.array_push(queue, Value.num(deadline))
@@ -100,6 +101,7 @@ priv fn queue_waiter(mut rt: Runtime, buffer: Value, pos: u64, timeout: f64) -> 
 }
 
 priv fn notify_waiters(mut rt: Runtime, buffer: Value, pos: u64, count: u64) -> Value fails { Throw } {
+    if web.atomic_notify(mut rt,buffer,pos,count) is .Some(n) { return Value.uint(n) }
     let queue = rt.hidden(buffer, 3)
     if queue.is_undefined() { return Value.int(0) }
     let pending = rt.new_array([])

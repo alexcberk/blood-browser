@@ -1,0 +1,84 @@
+namespace net
+
+// This endpoint lives in the outer display loop. The script engine receives
+// just the normal page handle and never a socket or a network capability.
+pub linear struct WebPort {
+    pub io: Io
+    commands: std.sync.Channel<Cmd>
+}
+
+pub fn live(ca: [u8]) -> (Handle,WebPort) needs {
+    std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Process
+} fails { std.sys.IoError } {
+    let commands = std.sync.Channel.unbounded<Cmd>()
+    let events = std.sync.Channel.unbounded<Event>()
+    let boot = std.sync.Channel.unbounded<Boot>()
+    let sink = events.sink()
+    let result = try io_open(Config {
+        allow_private: false, allow_file: false, insecure: false
+        connect_timeout_ms: 15000, timeout_ms: 30000, max_body: 33554432
+    },sink,boot)
+    sink.release()
+    let b = boot.try_recv()
+    std.sync.Channel.close_drain(move boot, { move item => item.release() })
+    let io = match move result {
+        .Ok(io) => io
+        .Err(e) => {
+            if move b is .Ok(info) { info.release() }
+            commands.release()
+            events.release()
+            fail e
+        }
+    }
+    let .Ok(info) = move b else {
+        io.close()
+        commands.release()
+        events.release()
+        fail std.sys.io(.Denied,"network boot")
+    }
+    let store = tls.TrustStore.new()
+    for der in pem_certificates(ca) { let _ = try store.insert_der(der) }
+    io.roots.push(tls12.Client.new(move store,tls12.Options { insecure: false }))
+    let h = Handle.make(commands.sink(),move events,move info)
+    h.offline = false
+    (move h, WebPort { io: move io, commands: move commands })
+}
+
+pub fn close_port(move p: WebPort) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
+    let WebPort { io, commands } = move p
+    io.close()
+    commands.release()
+}
+
+pub fn WebPort.questions(p: WebPort) -> Vec<(u32,str)> {
+    let out: Vec<(u32,str)> = []
+    for i in 0..p.io.conns.len_linear() {
+        if !p.io.conns[i].asking.is_empty() { out.push((i.to_u32(),p.io.conns[i].asking.clone())) }
+    }
+    out
+}
+
+pub fn WebPort.turn(mut p: WebPort, mut h: Handle, mask: u32) needs {
+    std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process
+} {
+    std.mem.swap(mut p.io.jar,mut h.jar)
+    p.io.port_turn(p.commands,mask)
+    std.mem.swap(mut p.io.jar,mut h.jar)
+}
+
+priv fn Io.port_turn(mut io: Io, cmds: std.sync.Channel<Cmd>, mask: u32) needs {
+    std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process
+} {
+    io.settle()
+    for raw in 3..35 {
+        let fd = raw.to_i32()
+        let .Some(interest) = std.sys.test_poll_interest(io.poller,fd) else { continue }
+        let ready = std.sys.ReadySet.empty()
+        if interest.contains(.Readable) && (mask & (1u32 << (raw-3).to_u32())) != 0 { ready = ready.with(.Readable) }
+        if interest.contains(.Writable) { ready = ready.with(.Writable) }
+        if !ready.is_empty() { let _ = try std.sys.test_poll_ready(mut io.poller,fd,ready) }
+    }
+    let evs: Vec<std.sys.PollEvent> = []
+    let _ = try std.sys.Poll.wait(mut io.poller,mut evs,.Some(0))
+    io.dispatch_events(cmds,evs)
+}

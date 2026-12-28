@@ -76,8 +76,11 @@ priv fn retire_worker(mut h: Host, ix: u32) {
         if a.doc == doc && a.kind is .Platform && a.handle >= 0x80000000 { ids.push(a.handle) }
     }
     h.scheduler.alarms.retain { a => a.doc != doc }
-    for id in ids {
-        if h.platform.mail.remove(id) is .Some(mail) { h.platform.mail_bytes -= mail_size(mail) }
+    for id in ids { let _ = take_mail(mut h, id) }
+    for i in 0..h.platform.routes.len() {
+        if h.platform.routes[i].doc != doc { continue }
+        let port = std.mem.replace(mut h.platform.routes[i], PortRoute {})
+        discard_port_mail(mut h, port.inbox)
     }
     if h.platform.workers[ix].fetch is .Some(id) { h.io.send(.Cancel(id)) }
     h.platform.workers[ix].source = .None

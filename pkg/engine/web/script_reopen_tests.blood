@@ -1,5 +1,32 @@
 namespace web
 
+test "a same-origin parent writing a blank frame supplies its URL without the fragment" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<iframe></iframe><iframe></iframe>", "https://example.test/path/page?q=1#part")
+    let _ = p.evaluate("""
+        var result = [];
+        for (let i = 0; i < 2; i++) {
+          const w = frames[i], d = w.document;
+          if (i === 0) d.open();
+          d.write('<p>ready</p>');
+          d.close();
+          result.push(w.location.href === 'https://example.test/path/page?q=1' &&
+            w.location.origin === location.origin &&
+            new URL('child.js', w.location.href).pathname === '/path/child.js');
+          w.history.replaceState(1, '', '/next');
+          result.push(w.location.pathname === '/next');
+        }
+    """)?
+    assert p.evaluate("result.length === 4 && result.every(Boolean) && location.hash === '#part'")? == "true"
+}
+
+test "opening the current document keeps its fragment" {
+    let p = input_page("")?
+    defer p.close()
+    assert p.evaluate("history.replaceState(null, '', '/p#here'); document.open(); document.close(); location.hash")? == "\"#here\""
+}
+
 test "a deferred script cannot implicitly replace the parsed document with write" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
     defer p.close()

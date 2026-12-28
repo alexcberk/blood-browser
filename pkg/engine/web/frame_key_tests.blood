@@ -1,0 +1,79 @@
+namespace web
+
+test "IndexedDB clones a same-origin key with its usages into the receiving frame" {
+    let p = input_page("""
+        <iframe srcdoc='<script>
+          async function storeKey() {
+            const db = indexedDB.open("frame-keys",1);
+            db.onupgradeneeded = () => db.result.createObjectStore("keys");
+            db.onerror = () => parent.answer = "open";
+            db.onsuccess = () => {
+              try {
+                const store = db.result.transaction("keys","readwrite").objectStore("keys");
+                store.put({record:parent.record},1);
+                const read = store.get(1);
+                read.onsuccess = async () => {
+                  try {
+                    const r = read.result.record, k = r.key;
+                    const sig = await crypto.subtle.sign("HMAC",k,new Uint8Array([1]));
+                    parent.answer = [k instanceof CryptoKey,k===r.again,k.extractable,
+                      k.algorithm.name,k.algorithm.hash.name,k.usages.join(),sig.byteLength].join("|")
+                  } catch(e) { parent.answer = e.name }
+                }
+              } catch(e) { parent.answer = e.name }
+            }
+          }
+        </script>'></iframe>
+        """)?
+    defer p.close()
+    let _ = p.evaluate("""
+        var record, answer = "";
+        crypto.subtle.importKey("raw",new Uint8Array(16),{name:"HMAC",hash:"SHA-256"},false,["sign"])
+          .then(key=>{ record = {key,again:key}; frames[0].storeKey() }); true
+        """)?
+    p.wait(.Function("answer !== ''"), 1500)?
+    assert p.evaluate("answer")? == "\"true|true|false|HMAC|SHA-256|sign|32\""
+}
+
+test "a same-origin child signs and verifies with parent CryptoKeys without exporting them" {
+    let p = input_page("""
+        <iframe srcdoc='<script>
+          async function exercise() {
+            const api = crypto.subtle, msg = new Uint8Array([1,2,3]);
+            const sign = k => api.sign("HMAC",k,msg);
+            async function rejected(key) {
+              try { await sign(key); return "accepted" } catch (e) { return e.name }
+            }
+            try {
+              const signature = await sign(parent.signer);
+              const ok = await api.verify("HMAC",parent.verifier,signature,msg);
+              parent.outcome = [signature instanceof ArrayBuffer, ok, parent.signer.extractable,
+                await rejected(parent.verifier), await rejected(Object.create(CryptoKey.prototype)),
+                await rejected(new Proxy(parent.signer,{}))].join("|");
+            } catch(e) { parent.outcome = e.name }
+          }
+        </script>'></iframe>
+        <iframe sandbox=allow-scripts srcdoc='<script>
+          onmessage = () => {
+            let result;
+            try { result = typeof parent.signer } catch (e) { result = e.name }
+            parent.postMessage(result,"*")
+          }
+        </script>'></iframe>
+        """)?
+    defer p.close()
+    let _ = p.evaluate("""
+        var outcome = "", denied = "", signer, verifier;
+        onmessage = e => { if(e.source === frames[1] && e.origin === 'null') denied = e.data };
+        const key = usage => crypto.subtle.importKey('raw',new Uint8Array(16),
+          {name:'HMAC',hash:'SHA-256'},false,[usage]);
+        Promise.all([key('sign'),key('verify')]).then(keys=>{
+          [signer,verifier] = keys;
+          frames[1].postMessage('check','*');
+          frames[0].exercise()
+        }); true
+        """)?
+    p.wait(.Function("outcome !== '' && denied !== ''"), 1500)?
+    assert p.evaluate("outcome")? == "\"true|true|false|InvalidAccessError|TypeError|TypeError\""
+    assert p.evaluate("denied")? == "\"SecurityError\""
+}

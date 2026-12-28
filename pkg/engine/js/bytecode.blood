@@ -344,6 +344,18 @@ priv fn Builder.jump(mut b: Builder, op: u32, x: u32) -> u32 {
 
 priv fn Builder.patch(mut b: Builder, at: u32) { b.code[at] = b.here() }
 
+priv fn Builder.guard_nullish(mut b: Builder, base: u32) {
+    let j = b.jump(JNULL, base)
+    b.optional.push(j)
+}
+
+priv fn Builder.optional_exit(mut b: Builder, start: u64) -> u32 {
+    let done = b.jump(JMP, 0)
+    for i in start..b.optional.len() { let j = b.optional[i]; b.patch(j) }
+    b.optional.truncate(start)
+    done
+}
+
 priv fn Builder.load(mut b: Builder, r: u32, v: Value) {
     let n = b.constant(v)
     // The intrinsic pool alone exceeds 255 entries. Use both free
@@ -764,10 +776,7 @@ priv fn place(mut b: Builder, u: Unit, id: u32) -> Place {
         return Place { op: SUPER_GET, base, key }
     }
     expr(mut b, u, n.a, base)
-    if n.flags & js.ast.F_OPTIONAL != 0 {
-        let j = b.jump(JNULL, base)
-        b.optional.push(j)
-    }
+    if n.flags & js.ast.F_OPTIONAL != 0 { b.guard_nullish(base) }
     if n.op is .Member {
         let key = b.site(Value { bits: u.keys[n.b].bits })
         return Place { op: GET, base, key }
@@ -934,9 +943,13 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
         .Unary => {
             let arg = u.tree.nodes[n.a]
             let flag = n.flags.to_u32() & 7
+            // Delete needs the final reference. Reading it first would invoke a getter.
+            let chain = flag == 6 && arg.op is .Chain && (u.tree.nodes[arg.a].op is .Member | .Index)
+            if chain { arg = u.tree.nodes[arg.a] }
             let folded = constant_value(u, id)
             if !folded.is_empty() { b.load(dst, folded) }
             else if flag == 6 && (arg.op is .Member | .Index) {
+                let start = b.optional.len()
                 let obj = b.reg()
                 let k = b.reg()
                 if u.tree.nodes[arg.a].op is .Super {
@@ -945,8 +958,14 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
                     b.emit(SUPER_BASE, obj, 1, 0)
                 } else {
                     expr(mut b, u, arg.a, obj)
+                    if arg.flags & js.ast.F_OPTIONAL != 0 { b.guard_nullish(obj) }
                     if arg.op is .Member { b.load(k, u.names[arg.b]) } else { expr(mut b, u, arg.b, k) }
                     b.emit(DEL, dst, obj, k)
+                    if chain {
+                        let done = b.optional_exit(start)
+                        b.load(dst, TRUE)
+                        b.patch(done)
+                    }
                 }
             } else if flag == 6 && arg.op is .Ident {
                 if b.locals.contains(u.tree.refs[arg.b].binding) { b.load(dst, FALSE) }
@@ -1023,9 +1042,7 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
         .Chain => {
             let start = b.optional.len()
             expr(mut b, u, n.a, dst)
-            let done = b.jump(JMP, 0)
-            for i in start..b.optional.len() { let j = b.optional[i]; b.patch(j) }
-            b.optional.truncate(start)
+            let done = b.optional_exit(start)
             b.load(dst, UNDEFINED)
             b.patch(done)
         }
@@ -1107,9 +1124,7 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
         let p = place(mut b, u, callee.a)
         read_place(mut b, u, p, f)
         b.emit(MOV, this, p.base, 0)
-        let done = b.jump(JMP, 0)
-        for i in start..b.optional.len() { let jump = b.optional[i]; b.patch(jump) }
-        b.optional.truncate(start)
+        let done = b.optional_exit(start)
         b.load(f, UNDEFINED)
         b.load(this, UNDEFINED)
         b.patch(done)
@@ -1152,10 +1167,7 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
         bare = n.op is .Call && n.flags & js.ast.F_EVAL == 0
         if !bare { b.load(this, UNDEFINED) }
     }
-    if n.flags & js.ast.F_OPTIONAL != 0 {
-        let j = b.jump(JNULL, f)
-        b.optional.push(j)
-    }
+    if n.flags & js.ast.F_OPTIONAL != 0 { b.guard_nullish(f) }
     if n.op is .Tagged {
         let template = u.tree.nodes[n.b]
         let site = b.reg()

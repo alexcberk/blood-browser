@@ -1,0 +1,8 @@
+Package {
+    name: "clockcheck"
+    entry: "clockcheck.sample"
+    ffi: Ffi {
+        symbols: ["sample"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

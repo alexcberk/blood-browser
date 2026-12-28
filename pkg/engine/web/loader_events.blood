@@ -22,6 +22,16 @@ priv fn event_id(ev: net.Event) -> u64 {
 
 /// Handle one event. Events of loads that were given up are dropped.
 pub fn Host.on_event(mut h: Host, move ev: net.Event) {
+    if !h.graphics.driver.is_empty() && h.graphics.outbox.len() < 128 {
+        let status = match ev {
+            .Head { head, .. } => if head.status >= 400 { "HTTP ${head.status}" } else { "" }
+            .Failed { kind, .. } => "network ${std.text.show(kind)}"
+            .WsOpened { .. } => "WebSocket opened"
+            .WsClosed { code, .. } => "WebSocket closed $code"
+            _ => ""
+        }
+        if !status.is_empty() { h.graphics.outbox.push(GraphicsPacket { owner: 0, text: status }) }
+    }
     if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
     let id = event_id(ev)
     if id == net.WIRE.raw {

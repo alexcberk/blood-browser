@@ -8,6 +8,7 @@ blood-browser COMMAND [OPTIONS] URL ...
   links: links as JSON; metadata: document metadata as JSON
   tables --format json|csv; extract --spec JSON; eval --script JAVASCRIPT
   pdf: print to PDF; serve: HTTP API (serve --help)
+  display: interactive viewport on standard input and output
   doctor: check the host; version: print version
   serve --webdriver: WebDriver server (serve --webdriver --help)
   serve --cdp: DevTools server (serve --cdp --help)
@@ -331,6 +332,7 @@ priv fn chrome_network(args: Vec<str>) -> CdpPageConfig fails { ApiError } {
 priv fn command(args: Vec<str>, entered: u64) -> u8 needs { std.sys.Host, std.tasks.Tasks, Sys, std.os.Libc, std.sys.ProcSys } fails { ApiError, cli.Usage, std.sys.IoError } {
     let cmd = args.get(0) ?? "help"
     match cmd {
+        "display" => return display_command(args)?
         "version" | "--version" | "-V" => { std.sys.Stdio.write_out("blood-browser $VERSION\n")?; return 0 }
         "serve" => {
             if std.os.target() is .Windows { std.sys.Stdio.eprintln("blood-browser: serve is not available in the experimental Windows build. Use WSL: https://github.com/context-dot-dev/blood-browser/blob/main/docs/WINDOWS.md"); return 2 }

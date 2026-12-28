@@ -1,0 +1,190 @@
+/// An interactive display over a private, inherited pair of pipes. The host
+/// can present a frame, send user input or return a graphics-device response.
+/// There is no script execution, inspector, socket listener or remote URL input.
+namespace app
+
+priv fn display_write(bytes: [u8]) -> bool needs { Sys } {
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let n = Sys.write(1, bytes[offset..]) catch {
+            std.os.Errno { code } => if code == std.os.EINTR { continue } else { return false }
+        }
+        if n <= 0 { return false }
+        offset += n.to_u64()
+    }
+    true
+}
+
+priv fn display_send(kind: u32, owner: u32, text: str, data: [u8]) -> bool needs { Sys } {
+    let b = std.bytes.Bytes.with_capacity(16 + text.len())
+    b.push_u32_le(kind)
+    b.push_u32_le(owner)
+    b.push_u32_le(text.len().to_u32())
+    b.push_u32_le(data.len().to_u32())
+    b.push_str(text)
+    display_write(b) && display_write(data)
+}
+
+priv fn display_input(mut p: web.Page, v: std.json.Value) {
+    let kind = j_str(v, "type")
+    if kind is "keydown" | "keyup" {
+        let key = j_str(v, "key")
+        let code = j_str(v, "code")
+        if key.len() > 40 || code.len() > 40 { return }
+        let k = web.Key {
+            key: key.clone(), code, text: if key.len() == 1 { key.clone() } else { "" }
+            vk: j_num(v,"vk",0.0).to_u32(), repeat: j_bool(v,"repeat",false)
+            shift: j_bool(v,"shift",false), ctrl: j_bool(v,"ctrl",false), alt: j_bool(v,"alt",false), meta: j_bool(v,"meta",false)
+        }
+        let doc = key_doc(mut p)
+        let h = p.open_heap(doc) ?? return
+        if kind == "keydown" { web.user_key_down(mut p.runtimes[h.ix], k) }
+        else { web.user_key_up(mut p.runtimes[h.ix], k) }
+        p.close_heap(h)
+        p.follow_tab(doc, k.shift)
+        return
+    }
+    if !(kind is "down" | "move" | "up" | "wheel" | "cancel") { return }
+    let x = j_num(v, "x", -1.0).to_f32()
+    let y = j_num(v, "y", -1.0).to_f32()
+    if !(x >= 0.0 && x < p.host.o.width && y >= 0.0 && y < p.host.o.height) { return }
+    let (a, at) = hit_at(mut p, x, y)
+    let pointer = web.Pointer { at, buttons: if j_bool(v, "pressed", false) { 1 } else { 0 }, count: 1 }
+    let h = p.open_heap(a.doc) ?? return
+    let dx = j_num(v,"dx",0.0).to_f32()
+    let dy = j_num(v,"dy",0.0).to_f32()
+    let consumed = true
+    match kind {
+        "move" => web.user_move(mut p.runtimes[h.ix], a.node, pointer)
+        "down" => web.user_down(mut p.runtimes[h.ix], a.node, pointer)
+        "up" => web.user_up(mut p.runtimes[h.ix], a.node, pointer)
+        "cancel" => web.user_cancel_press(mut p.runtimes[h.ix])
+        "wheel" => consumed = web.user_wheel(mut p.runtimes[h.ix], a.node, pointer, dx, dy)
+        _ => {}
+    }
+    p.close_heap(h)
+    if kind == "down" { follow_focus(mut p, a.doc) }
+    if !consumed { p.wheel_outer(a.doc, dx, dy) }
+}
+
+priv fn display_packets(mut p: web.Page, mut input: std.bytes.Bytes, mut frame: bool) -> bool {
+    while input.len() >= 16 {
+        let kind = std.bytes.load_u32_le(input, 0)
+        let owner = std.bytes.load_u32_le(input, 4)
+        let n = std.bytes.load_u32_le(input, 8).to_u64()
+        let m = std.bytes.load_u32_le(input, 12).to_u64()
+        if n > 1048576 || m > 16777216 || kind > 3 { return false }
+        if input.len() < 16+n+m { break }
+        if kind == 0 { return false }
+        if kind == 1 { frame = true }
+        if kind == 2 {
+            if n > 4096 || m != 0 { return false }
+            let v = std.json.decode_value_bytes(input.view_range(16,16+n), 4) ?? return false
+            display_input(mut p, v)
+        }
+        if kind == 3 {
+            if owner == 0 || owner > p.host.graphics.realm || p.host.graphics.inbox.len() > 256 { return false }
+            let text = std.text.from_utf8_slice(input.view_range(16,16+n)) ?? return false
+            let data = std.slice.to_vec(input.view_range(16+n,16+n+m))
+            p.host.graphics.inbox.push(web.GraphicsPacket { owner, text, data: move data })
+        }
+        input.consume(16+n+m)
+    }
+    true
+}
+
+// Console text can contain private page data. Only send fixed categories.
+priv fn display_diagnostic(text: str) -> str {
+    let lower = text.ascii_lower_str()
+    let message = ""
+    for key in ["too long", "memory", "typeerror", "referenceerror", "not defined", "syntaxerror", "undefined", "unsupported", "not supported", "function", "invalid", "failed", "unavailable", "timeout", "denied", "blocked", "error", "exception", "canvas", "webgl", "gpu", "buffer", "pipeline", "shader", "texture", "context", "adapter", "device", "audio", "rtc", "codec", "websocket", "fetch", "network", "cors", "worker", "module", "frame", "sandbox", "origin", "security", "storage", "connection", "server", "session", "guest", "handshake", "load", "initialized", "ready", "started", "render", "input", "message", "promise", "script", "wasm", "compile", "stream", "offline", "login", "game"] {
+        if lower.contains(key) { message.push(" "); message.push(key) }
+    }
+    message
+}
+
+priv fn display_loop(mut p: web.Page, url: str, mut line: Line) -> u8 needs { std.sys.Poll, std.tasks.Tasks, Sys } {
+    let loaded = p.goto_timed(url, 30000) catch { web.LoadError { kind, .. } => {
+        let _ = display_send(3, 0, "navigation ${std.text.show(kind)}", [])
+        return 4
+    } }
+    if !display_send(3, 0, "http ${loaded.status}", []) { return 1 }
+    let end = web.deadline_in(1800000)
+    p.host.deadline = end
+    let frame = true
+    let input = std.bytes.Bytes.new()
+    let idle = web.deadline_in(90000)
+    let next = std.perf.now_ns()
+    let faults: u32 = 0
+    let realms: u32 = 0
+    let notes: u64 = 0
+    let logs: u64 = 0
+    while std.perf.now_ns() < std.num.min(end, idle) {
+        let turn = web.deadline_in(5)
+        let _ = p.pump(turn)
+        if p.host.graphics.realm != realms {
+            realms = p.host.graphics.realm
+            if !display_send(3,0,"graphics realms $realms",[]) { return 1 }
+        }
+        if !p.host.graphics.outbox.is_empty() {
+            let packets = std.mem.take(mut p.host.graphics.outbox)
+            p.host.graphics.sent = 0
+            for packet in packets {
+                if !display_send(if packet.owner == 0 { 3 } else { 2 },packet.owner,packet.text,packet.data) { return 1 }
+            }
+        }
+        if p.host.graphics.faults > faults {
+            faults = p.host.graphics.faults
+            if !display_send(3,0,"driver startup error $faults",[]) { return 1 }
+        }
+        while notes < p.host.notes.len() && notes < 40 {
+            let note: view str = p.host.notes[notes]
+            let reason = display_diagnostic(note)
+            if !display_send(3,0,"page$reason",[]) { return 1 }
+            notes += 1
+        }
+        while logs < p.host.platform.output.len() && logs < 150 {
+            let item: view web.ConsoleLine = p.host.platform.output[logs]
+            let reason = display_diagnostic(item.text)
+            if !reason.is_empty() && !display_send(3,0,"console ${item.level}$reason",[]) { return 1 }
+            logs += 1
+        }
+        if frame && std.perf.now_ns() >= next {
+            let clip = p.screenshot_clip(web.ShotOptions {}) ?? return 6
+            let raster.Bitmap { w, h, px } = screenshot(mut p, clip, false) ?? return 6
+            let bytes = image.jpeg_encode(image.Image { w, h, pixels: move px }, 83) ?? return 6
+            if !display_send(1, 0, "", bytes) { return 1 }
+            next = web.deadline_in(30)
+            frame = false
+        }
+        line.events.clear()
+        let _ = std.sys.Poll.wait(mut line.poller, mut line.events, .Some(0)) ?? return 1
+        if line.events.any({ e => e.token.raw == LINE_WIRE }) {
+            let got = Sys.read(0,mut line.buf.slice_mut(0,16384)) ?? return 1
+            if got == 0 { return 0 }
+            input.push_bytes(line.buf.view_range(0,got.to_u64()))
+            idle = web.deadline_in(90000)
+            if !display_packets(mut p, mut input, mut frame) { return 0 }
+        }
+    }
+    0
+}
+
+priv fn display_command(args: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks, Sys } fails { ApiError, std.sys.IoError } {
+    if args.len() != 3 || !args[1].starts_with("https://") { fail bad("display expects an HTTPS URL and a local graphics driver path") }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(args[2], 524288)?
+    let driver = std.text.from_utf8_slice(data) ?? fail bad("invalid graphics driver")
+    let address = args[1].clone()
+    with_line({ mut line =>
+        net.with_io(net.Config { allow_private: false, allow_file: false, timeout_ms: 30000 }, { move io =>
+            let page = web.Page.open(move io, web.PageOptions {
+                width: 960.0, height: 600.0, native_depth: NATIVE_DEPTH, scripts: true, visuals: true, styles: true
+                settle_ms: 10000, observe_wait: true
+            })
+            page.host.graphics.driver = driver.clone()
+            let result = display_loop(mut page, address, mut line)
+            page.close()
+            result
+        })
+    })
+}

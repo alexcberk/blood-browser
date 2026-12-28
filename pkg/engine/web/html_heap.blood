@@ -12,6 +12,7 @@ pub struct FrameBridge {
     pub solo: bool = false
     pub positions: Vec<u32> = []
     pub depth: u32 = 0
+    priv entry_doc: u32 = NO_SLOT
     pub exported: Map<u64, js.Root> = Map.new()
     pub imports: Map<(u32, u64), js.Value> = Map.new()
     pub wrappers: Map<u64, u32> = Map.new()
@@ -85,6 +86,7 @@ priv fn peer_switch(mut rt: js.Runtime, doc: u32, pos: u32) {
     frame_exchange(mut peers, mut rt.peer_heaps)
     let from = rt.host.view.scripts.realm
     switch_syntax(mut rt,from)
+    exchange_blocks(mut rt)
     rt.trade(mut peers[pos])
     frame_exchange(mut rt.host.bindings, mut peers[pos].host.bindings)
     rt.host.slots.trade(mut peers[pos].host.slots)
@@ -93,6 +95,7 @@ priv fn peer_switch(mut rt: js.Runtime, doc: u32, pos: u32) {
     frame_exchange(mut rt.peer_heaps, mut peers)
     peers.drain_with { move peer => peer.close() }
     rt.host.enter(doc)
+    exchange_blocks(mut rt)
     let to = rt.host.view.scripts.realm
     switch_syntax(mut rt,to)
     rt.host.html_api.bridge.positions[from] = pos
@@ -134,6 +137,7 @@ priv fn peer_enter(mut rt: js.Runtime, target: u32) -> ReturnTo fails { js.Throw
     // active caller limit: host.deadline is the outer request limit and can be
     // later (or zero/unlimited) while recovery is deliberately shorter.
     let caller_deadline = rt.deadline_ns
+    if rt.host.html_api.bridge.depth == 0 { rt.host.html_api.bridge.entry_doc = doc }
     rt.host.html_api.bridge.depth += 1
     let depth = rt.depth
     peer_switch(mut rt, target, pos)
@@ -153,6 +157,7 @@ priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
     rt.depth = back.depth
     peer_switch(mut rt, back.doc, back.pos)
     rt.host.html_api.bridge.depth -= 1
+    if rt.host.html_api.bridge.depth == 0 { rt.host.html_api.bridge.entry_doc = NO_SLOT }
 }
 
 /// Runtime contains native function pointers; Blood's std.mem.swap requires

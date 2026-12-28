@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Berk Tanks · Offline duel</title>
+<link rel="stylesheet" href="./view.css">
+<main>
+  <header><h1>Berk Tanks</h1><span>Solo &nbsp; / &nbsp; Blood Browser</span></header>
+  <div class="display">
+    <img id="screen" alt="Berk Tanks garage and battlefield" draggable="false" hidden>
+    <span id="loading" role="status">Starting the guest…</span>
+  </div>
+  <footer><span id="stage" role="status">Offline · ARM64 Linux</span><button id="restart">Restart duel</button></footer>
+  <p>Choose a tank and map. Drag the dial to aim. Hold Fire to charge and release to shoot.</p>
+</main>
+<script type="module" src="./tanks/view.mjs"></script>
+</html>

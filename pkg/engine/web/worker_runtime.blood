@@ -22,6 +22,7 @@ priv struct WorkerInfo {
     url: str
     origin: str
     creator_origin: str = ""
+    creator_secure: bool = false
     /// The origin that owns an inherited blob/data worker CSP.
     policy_origin: str = ""
     name: str
@@ -34,7 +35,13 @@ priv struct WorkerInfo {
     loaded: bool = false
     source: Option<str> = .None
 }
-priv enum MailKind { Start, Message, Connect, Error, Broadcast, Routed, Stream(StreamFlight) }
+priv struct WorkerFault {
+    message: str
+    filename: str
+    line: u32 = 0
+    column: u32 = 0
+}
+priv enum MailKind { Start, Message, Connect, Error(WorkerFault), Broadcast, Port, Stream(StreamFlight) }
 priv struct WorkerMail {
     kind: MailKind
     worker: u32
@@ -51,13 +58,29 @@ pub struct SharedWorker { priv port: js.Value = js.NULL }
 pub fn SharedWorker.trace(w: SharedWorker, mut m: Trace) { m.value(w.port) }
 
 priv fn mail_size(mail: WorkerMail) -> u64 {
+    if mail.kind is .Error(e) { return e.message.len() + e.filename.len() }
     mail.channel.len() + mail.origin.len() + mail.graph.bytes + mail.graph.nodes.len() * 160
 }
 
-priv fn post_worker(mut h: Host, doc: u32, move mail: WorkerMail) {
-    if h.platform.mail.len() >= 4096 || doc >= h.documents() || frame_view(h,doc).gone { return }
+priv fn queue_mail(mut h: Host, move mail: WorkerMail) -> u32 {
+    if h.platform.mail.len() >= 4096 { return NO_SLOT }
     let size = mail_size(mail)
-    if h.platform.mail_bytes + size > 67108864 { h.note("Worker queue full"); return }
+    if h.platform.mail_bytes + size > 67108864 { h.note("Worker queue full"); return NO_SLOT }
+    h.platform.mail_bytes += size
+    h.platform.mail_id = h.platform.mail_id.wrapping_add(1)
+    let id = h.platform.mail_id | 0x80000000
+    h.platform.mail.insert(id, move mail)
+    id
+}
+
+priv fn take_mail(mut h: Host, id: u32) -> Option<WorkerMail> {
+    let .Some(mail) = h.platform.mail.remove(id) else { return .None }
+    h.platform.mail_bytes -= mail_size(mail)
+    .Some(move mail)
+}
+
+priv fn post_worker(mut h: Host, doc: u32, move mail: WorkerMail) {
+    if doc >= h.documents() || frame_view(h,doc).gone { return }
     let old = h.at
     h.enter(doc)
     let index = h.platform.realm.worker_ix
@@ -65,11 +88,9 @@ priv fn post_worker(mut h: Host, doc: u32, move mail: WorkerMail) {
         h.enter(old)
         return
     }
-    h.platform.mail_bytes += size
-    h.platform.mail_id = h.platform.mail_id.wrapping_add(1)
-    let id = h.platform.mail_id | 0x80000000
     let hold = index < h.platform.workers.len() && !h.platform.workers[index].started && !(mail.kind is .Start)
-    h.platform.mail.insert(id, move mail)
+    let id = queue_mail(mut h, move mail)
+    if id == NO_SLOT { h.enter(old); return }
     if hold { h.platform.workers[index].inbox.push(id) }
     else { h.schedule(.Platform, id, 0, false) }
     h.enter(old)
@@ -123,7 +144,8 @@ priv fn start_worker(mut rt: js.Runtime, url: str, name: str, shared: bool, modu
     let policy_origin = if (script.starts_with("blob:") || script.starts_with("data:")) && parent < rt.host.platform.workers.len() {
         rt.host.platform.workers[parent].policy_origin.clone()
     } else { origin.clone() }
-    rt.host.platform.workers.push(WorkerInfo { serial, paused, doc, owner, endpoint, url: script.clone(), origin:move principal, creator_origin:move origin, policy_origin:move policy_origin, name: base.own(name), shared, module, credentials, extended, source: move source })
+    let creator_secure = WindowOrWorkerGlobalScope_is_secure_context(rt)
+    rt.host.platform.workers.push(WorkerInfo { serial, paused, doc, owner, endpoint, url: script.clone(), origin:move principal, creator_origin:move origin, creator_secure, policy_origin:move policy_origin, name: base.own(name), shared, module, credentials, extended, source: move source })
     // One without an address of its own has the policies of who makes it; `worker_load.blood` reads the others.
     let policies = if script.starts_with("blob:") || script.starts_with("data:") { rt.host.view.csp.clone() } else { [] }
     rt.host.enter(doc)
@@ -286,8 +308,10 @@ priv fn install_worker(mut rt: js.Runtime) {
     let _ = try rt.delete(xhr,key)
     install_loop(mut rt, js.NULL)
     rt.set_heap_limit(WORKER_HEAP_LIMIT)
+    install_shared_memory(mut rt)
     if rt.host.tools.zone is .Some(z) { rt.date_zone = z.clone() }
     tools_world(mut rt)
+    install_graphics(mut rt)
 }
 
 priv fn run_worker(mut rt: js.Runtime, ix: u32) fails { js.Throw } {
@@ -311,18 +335,21 @@ priv fn run_worker(mut rt: js.Runtime, ix: u32) fails { js.Throw } {
     }
     let _ = rt.eval_program(move tree, url)?
 }
+// Report a running worker's uncanceled exception in the owner's heap.
+// The exception object itself belongs to the worker.
+priv fn worker_fault(mut h: Host, move error: WorkerFault) {
+    let ix = h.platform.realm.worker_ix
+    if ix >= h.platform.workers.len() { return }
+    let w: view WorkerInfo = h.platform.workers[ix]
+    if w.shared || w.service != NO_SLOT || w.stopped { return }
+    let doc = w.owner
+    let target = w.endpoint
+    post_worker(mut h, doc, WorkerMail { kind: .Error(move error), worker: ix, target })
+}
+
 priv fn receive_worker(mut rt: js.Runtime, id: u32) fails { js.Throw } {
-    let mail = match move rt.host.platform.mail.remove(id) { .Some(m) => m, .None => return }
-    rt.host.platform.mail_bytes -= mail_size(mail)
+    let .Some(mail) = take_mail(mut rt.host, id) else { return }
     if mail.kind is .Stream(flight) { stream_deliver(mut rt,flight,mut mail.graph)?; return }
-    if mail.kind is .Routed {
-        if mail.target >= rt.host.platform.routes.len() { return }
-        let route = rt.host.platform.routes[mail.target]
-        if route.doc != rt.host.at || route.root >= rt.roots.len() { return }
-        let target = rt.rooted(js.Root { ix: route.root })
-        unpack_message(mut rt, mut mail.graph, target, js.NULL, "")?
-        return
-    }
     if mail.kind is .Broadcast {
         if mail.origin != doc_location_origin(rt.host.doc) { return }
         let name = mail.channel.clone()
@@ -333,12 +360,13 @@ priv fn receive_worker(mut rt: js.Runtime, id: u32) fails { js.Throw } {
     }
     let ix = mail.worker
     if ix >= rt.host.platform.workers.len() { return }
-    if mail.kind is .Error {
+    if mail.kind is .Error(fault) {
         if mail.target < rt.roots.len() {
             let v = rt.rooted(js.Root { ix: mail.target })
-            if mail.channel.is_empty() { let _ = idb_fire(mut rt, v, "error") }
+            if fault.message.is_empty() { let _ = idb_fire(mut rt, v, "error") }
             else {
-                let e = ErrorEvent_new(mut rt, "error", ErrorEventInit { base: EventInit { cancelable: true }, message: mail.channel.clone(), filename: rt.host.platform.workers[ix].url.clone() })
+                let e = ErrorEvent_new(mut rt, "error", ErrorEventInit { base: EventInit { cancelable: true },
+                    message: fault.message.clone(), filename: fault.filename.clone(), lineno: fault.line, colno: fault.column, error: js.NULL })
                 let _ = dispatch_event(mut rt, unwrap(rt, v), e, true)
             }
         }
@@ -366,7 +394,8 @@ priv fn receive_worker(mut rt: js.Runtime, id: u32) fails { js.Throw } {
                 rt.host.note("Shared worker: $message")
                 return
             }
-            post_worker(mut rt.host, doc, WorkerMail { kind: .Error, worker: ix, target, channel: move channel })
+            let fault = WorkerFault { message: move channel, filename: rt.host.platform.workers[ix].url.clone() }
+            post_worker(mut rt.host, doc, WorkerMail { kind: .Error(move fault), worker: ix, target })
             rt.host.note("Worker: $message")
         } }
         return

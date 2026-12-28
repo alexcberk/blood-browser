@@ -1,0 +1,69 @@
+namespace web
+
+// Platform wake-ups carry a route id. The data stays with the endpoint
+// while its wrapper moves through another frame or worker.
+priv const PORT_TASK: u32 = 0x70000000
+priv const MAX_PORT_ROUTES: u32 = 32768
+
+priv fn port_has_mail(h: Host, ix: u32, route: u32) -> bool {
+    if route == NO_SLOT { return !h.slots.message_port.at[ix].inbox.is_empty() }
+    !h.platform.routes[route].inbox.is_empty()
+}
+
+priv fn queue_port(mut rt: js.Runtime, this: Handle, move graph: WireGraph) {
+    let route = rt.host.slots.message_port.at[this.ix].route
+    if route != NO_SLOT {
+        let target = route ^ 1
+        let doc = rt.host.platform.routes[target].doc
+        if doc >= rt.host.documents() || frame_view(rt.host,doc).gone || graph.routes.contains(target) { return }
+        let id = queue_mail(mut rt.host, WorkerMail { kind: .Port, worker: NO_SLOT, graph: move graph })
+        if id == NO_SLOT { return }
+        rt.host.platform.routes[target].inbox.push(id)
+        if rt.host.platform.routes[target].enabled && rt.host.platform.routes[target].inbox.len() == 1 {
+            rt.host.schedule(.Platform, PORT_TASK + target, 0, false)
+            let last = rt.host.scheduler.alarms.len() - 1
+            rt.host.scheduler.alarms[last].doc = doc
+        }
+        return
+    }
+    let target = rt.host.slots.message_port.at[this.ix].peer
+    let peer = unwrap(rt, target)
+    if peer.cls != CLS_MESSAGE_PORT || rt.host.slots.message_port.at[peer.ix].closed { return }
+    let id = queue_mail(mut rt.host, WorkerMail { kind: .Port, worker: NO_SLOT, graph: move graph })
+    if id == NO_SLOT { return }
+    rt.host.slots.message_port.at[peer.ix].inbox.push(id)
+    if rt.host.slots.message_port.at[peer.ix].started && rt.host.slots.message_port.at[peer.ix].inbox.len() == 1 {
+        win_job(mut rt, 2, [target], 0)
+    }
+}
+
+priv fn wake_route(mut rt: js.Runtime, id: u32) fails { js.Throw } {
+    if id >= rt.host.platform.routes.len() { return }
+    let root = rt.host.platform.routes[id].root
+    if rt.host.platform.routes[id].doc != rt.host.at || root >= rt.roots.len() { return }
+    let target = rt.rooted(js.Root { ix: root })
+    deliver_port(mut rt, target)?
+}
+
+priv fn deliver_port(mut rt: js.Runtime, target: js.Value) fails { js.Throw } {
+    let r = unwrap(rt, target)
+    if r.cls != CLS_MESSAGE_PORT || rt.host.slots.message_port.at[r.ix].closed || !rt.host.slots.message_port.at[r.ix].started { return }
+    let route = rt.host.slots.message_port.at[r.ix].route
+    let id = if route == NO_SLOT {
+        rt.host.slots.message_port.at[r.ix].inbox.remove(0) catch { NotFound {} => return }
+    } else {
+        rt.host.platform.routes[route].inbox.remove(0) catch { NotFound {} => return }
+    }
+    if port_has_mail(rt.host, r.ix, route) { win_job(mut rt, 2, [target], 0) }
+    let .Some(mail) = take_mail(mut rt.host, id) else { return }
+    // An unclaimed port in queued mail travels with the receiving endpoint.
+    for nested in mail.graph.routes {
+        if nested >= rt.host.platform.routes.len() || rt.host.platform.routes[nested].root != NO_SLOT { fail clone_error(mut rt) }
+        rt.host.platform.routes[nested].doc = rt.host.at
+    }
+    let (data, ports) = unpack_fields(mut rt, mut mail.graph)?
+    let payload = message_object(mut rt, data, "", js.NULL, ports)
+    let e = new_event(mut rt, CLS_MESSAGE_EVENT, "message", EventInit {})
+    rt.host.slots.event.at[e.ix].data = move payload
+    let _ = dispatch_event(mut rt, r, e, true)
+}

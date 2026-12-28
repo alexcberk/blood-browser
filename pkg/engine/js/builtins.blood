@@ -335,7 +335,9 @@ priv fn function_builtin(mut rt: Runtime, id: u32, a: Args, this: Value, x: Valu
                 return rt.str_wtf8(text)
             }
             let name = if rt.class_of(this) == CLASS_NATIVE { rt.to_utf8(rt.hidden(this, 1)) } else { "" }
-            for c in name.chars() {
+            // A Web IDL accessor's initial name includes the prefix.
+            let identifier = if name.starts_with("get ") || name.starts_with("set ") { base.own(name[4..]) } else { name.clone() }
+            for c in identifier.chars() {
                 if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
                     return rt.str("function () { [native code] }")
                 }

@@ -1,0 +1,72 @@
+namespace web
+
+test "interactive display: a child sends the selected byte range to its parent's driver" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.graphics.driver = """
+      (function(send) {
+        delete globalThis.__displayWrite;
+        delete globalThis.__displayRead;
+        globalThis.writeBytes = value => send("write",value)
+      })(globalThis.__displayWrite)
+      """
+    let _ = p.set_content("<iframe srcdoc='<p>child</p>'></iframe>", "https://a.test/")
+    assert p.evaluate("""
+        frames[0].eval(`
+          const view = new Uint8Array([88,7,9,11]);
+          const ok = parent.writeBytes(view.subarray(1,3));
+          view.fill(0);
+          ok && !parent.writeBytes({byteLength:2}) && !parent.writeBytes(new Proxy(view,{}))
+        `)
+        """)? == "true"
+    assert p.host.graphics.outbox.len() == 1
+    assert p.host.graphics.outbox[0].owner == 1
+    assert p.host.graphics.outbox[0].data.len() == 2
+    assert p.host.graphics.outbox[0].data[0] == 7 && p.host.graphics.outbox[0].data[1] == 9
+}
+
+test "interactive display: the page, an inline frame and a blob worker get separate graphics endpoints" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.graphics.driver = """
+    (function (send) {
+      delete globalThis.__displayWrite;
+      delete globalThis.__displayRead;
+      send(isSecureContext ? 'secure' : 'insecure');
+    })(globalThis.__displayWrite)
+    """
+    let _ = p.set_content("<iframe srcdoc='<p>child</p>'></iframe>", "https://a.test/")
+    let _ = p.evaluate("""
+      var child = frames[0], statusSeen = false;
+      var worker = new Worker(URL.createObjectURL(new Blob(['postMessage(self.isSecureContext)'], { type: 'text/javascript' })));
+      worker.onmessage = e => { statusSeen = e.data }
+    """)?
+    assert worker_wait(mut p, "statusSeen === true && child.isSecureContext === true")
+    assert p.host.graphics.faults == 0
+    assert p.host.graphics.outbox.len() == 3
+    for i in 0..p.host.graphics.outbox.len() {
+        assert p.host.graphics.outbox[i].owner == i.to_u32() + 1
+        assert p.host.graphics.outbox[i].text == "secure"
+    }
+    assert p.evaluate("typeof __displayWrite + '/' + typeof child.__displayRead")? == "\"undefined/undefined\""
+}
+
+test "interactive display: an inline document does not promote an insecure creator" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<iframe srcdoc='<p>child</p>'></iframe>", "http://a.test/")
+    assert p.evaluate("!isSecureContext && !frames[0].isSecureContext && typeof __displayWrite === 'undefined'")? == "true"
+}
+
+test "data workers keep an opaque origin but inherit the creating context's trust" {
+    for url in ["https://a.test/", "http://a.test/"] {
+        let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("<p>creator", url)
+        let _ = p.evaluate("""
+          var report, worker = new Worker('data:text/javascript,postMessage([origin,isSecureContext,crossOriginIsolated])');
+          worker.onmessage = e => { report = e.data };
+        """)?
+        assert worker_wait(mut p, "report && report[0] === 'null' && report[1] === isSecureContext && report[2] === false")
+    }
+}

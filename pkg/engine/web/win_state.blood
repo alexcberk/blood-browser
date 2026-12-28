@@ -2,6 +2,10 @@ namespace web
 
 /// Per-page state. Singletons are rooted for the lifetime of the realm.
 pub struct Platform {
+    priv blocks: Vec<SharedBlock> = []
+    priv shared_bytes: u64 = 0
+    priv waits: Vec<AtomicWait> = []
+    priv wait_id: u32 = 0
     pub model_context:bool = false
     pub model_revision:u64 = 0
     pub idle_state:u32 = 0
@@ -101,6 +105,9 @@ priv fn platform_reset(mut p: Platform) {
     p.parked.clear()
     p.workers.clear()
     p.routes.clear()
+    p.blocks.clear()
+    p.shared_bytes = 0
+    p.waits.clear()
     p.mail = Map.new()
     p.mail_bytes = 0
 }

@@ -101,11 +101,32 @@ pub fn WindowOrWorkerGlobalScope_origin(rt: js.Runtime) -> str {
     if i < rt.host.platform.workers.len() { return rt.host.platform.workers[i].origin.clone() }
     frame_origin(rt.host, rt.host.at)
 }
-pub fn WindowOrWorkerGlobalScope_is_secure_context(d: dom.Document) -> bool {
+pub fn secure_document(d: dom.Document) -> bool {
     let u = std.url.parse(d.url) catch { std.Malformed {} => return false }
     u.scheme == "https" || u.scheme == "file" || (u.scheme == "http" && (u.host == "localhost" || u.host == "127.0.0.1" || u.host == "[::1]" || u.host.ends_with(".localhost")))
 }
-pub fn WindowOrWorkerGlobalScope_cross_origin_isolated() -> bool { false }
+
+/// An inline document derives trust from its creator. A secure child still
+/// has to check every ancestor, even when its own address is HTTPS.
+pub fn WindowOrWorkerGlobalScope_is_secure_context(rt: js.Runtime) -> bool {
+    // Trust follows the worker's creator. A data URL keeps its opaque
+    // origin even when its creator is secure.
+    let ix = rt.host.platform.realm.worker_ix
+    if ix < rt.host.platform.workers.len() && rt.host.platform.workers[ix].service == NO_SLOT {
+        if !rt.host.platform.workers[ix].creator_secure { return false }
+        if rt.host.doc.url.starts_with("data:") || rt.host.doc.url.starts_with("blob:") { return true }
+    }
+    let doc = rt.host.at
+    for _i in 0..MAX_FRAME_DEPTH + 1 {
+        let owner = creator_document(rt.host, doc, false)
+        if !secure_document(frame_tree(rt.host, owner)) { return false }
+        let parent = frame_view(rt.host, doc).parent
+        if parent == NO_SLOT { return true }
+        doc = parent
+    }
+    false
+}
+pub fn WindowOrWorkerGlobalScope_cross_origin_isolated(rt: js.Runtime) -> bool { can_send_shared(rt.host) }
 pub fn WindowOrWorkerGlobalScope_queue_microtask(mut rt: js.Runtime, callback: js.Value) fails { js.Throw } {
     if !rt.is_callable(callback) { fail rt.type_error("Expected a microtask callback") }
     rt.enqueue(callback)

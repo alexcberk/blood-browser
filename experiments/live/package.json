@@ -1,0 +1,8 @@
+{
+  "name": "blood-live-display",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "webgpu": "0.6.2"
+  }
+}

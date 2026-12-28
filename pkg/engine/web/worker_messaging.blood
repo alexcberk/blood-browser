@@ -1,7 +1,17 @@
 namespace web
 
 pub struct MessageChannel { priv first: js.Value = js.NULL, priv second: js.Value = js.NULL }
-pub struct MessagePort { priv route: u32 = NO_SLOT, priv worker: u32 = NO_SLOT, priv remote_doc: u32 = 0, priv remote: u32 = 0, priv peer: js.Value = js.NULL, priv closed: bool = false, priv started: bool = false, priv pending: Vec<js.Value> = [] }
+pub struct MessagePort {
+    priv route: u32 = NO_SLOT
+    priv worker: u32 = NO_SLOT
+    priv remote_doc: u32 = 0
+    priv remote: u32 = 0
+    priv peer: js.Value = js.NULL
+    priv closed: bool = false
+    priv started: bool = false
+    priv pending: Vec<js.Value> = []
+    priv inbox: Vec<u32> = []
+}
 pub struct BroadcastChannel { priv name: str = "", priv closed: bool = false, priv id: u64 = 0 }
 
 pub fn MessageChannel.trace(c: MessageChannel, mut m: Trace) { m.value(c.first); m.value(c.second) }
@@ -32,15 +42,20 @@ priv fn message_object(mut rt: js.Runtime, data: js.Value, origin: str, source: 
 }
 
 pub fn MessagePort_start(mut rt: js.Runtime, this: Handle) {
+    if rt.host.slots.message_port.at[this.ix].closed || rt.host.slots.message_port.at[this.ix].started { return }
     rt.host.slots.message_port.at[this.ix].started = true
     let events = std.mem.take(mut rt.host.slots.message_port.at[this.ix].pending)
     let target = wrap_message_port(mut rt, this)
     for event in events { win_event(mut rt, target, "message", event) }
+    let route = rt.host.slots.message_port.at[this.ix].route
+    if route != NO_SLOT { rt.host.platform.routes[route].enabled = true }
+    if port_has_mail(rt.host, this.ix, route) { win_job(mut rt, 2, [target], 0) }
 }
 
 pub fn MessagePort_close(mut rt: js.Runtime, this: Handle) {
     let route = rt.host.slots.message_port.at[this.ix].route
     close_route(mut rt,route)
+    release_local_inbox(mut rt.host, this.ix)
     let other = unwrap(rt, rt.host.slots.message_port.at[this.ix].peer)
     if other.cls == CLS_MESSAGE_PORT { rt.host.slots.message_port.at[other.ix].peer = js.NULL }
     rt.host.slots.message_port.at[this.ix] = MessagePort { closed: true }
@@ -49,20 +64,21 @@ pub fn MessagePort_close(mut rt: js.Runtime, this: Handle) {
 pub fn MessagePort_post_message(mut rt: js.Runtime, this: Handle, message: js.Value, transfer: Vec<js.Value>) fails { js.Throw } {
     let source = wrap_message_port(mut rt, this)
     if transfer.contains(source) { fail clone_error(mut rt) }
-    let route = rt.host.slots.message_port.at[this.ix].route
-    if route < rt.host.platform.routes.len() {
-        let target = route ^ 1
-        let doc = rt.host.platform.routes[target].doc
-        if doc == NO_SLOT { return }
-        let graph = worker_graph(mut rt,doc,message,transfer)?
-        post_worker(mut rt.host,doc,WorkerMail { kind: .Routed, target, worker: NO_SLOT, graph: move graph })
-        return
-    }
     let worker = rt.host.slots.message_port.at[this.ix].worker
     if worker != NO_SLOT {
         let doc = rt.host.slots.message_port.at[this.ix].remote_doc
         let remote = rt.host.slots.message_port.at[this.ix].remote
         worker_send(mut rt, worker, doc, remote, message, transfer)?
+        return
+    }
+    if rt.host.o.scripts {
+        let graph = prepare_graph(mut rt, message, transfer)?
+        let route = rt.host.slots.message_port.at[this.ix].route
+        let doc = if route == NO_SLOT { rt.host.at } else { rt.host.platform.routes[route ^ 1].doc }
+        let peer = rt.host.slots.message_port.at[this.ix].peer
+        commit_graph(mut rt, doc, transfer, mut graph)?
+        if transfer.contains(peer) || rt.host.slots.message_port.at[this.ix].closed { return }
+        queue_port(mut rt, this, move graph)
         return
     }
     let (data, ports) = transfer_message(mut rt, message, transfer)?

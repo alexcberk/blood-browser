@@ -55,10 +55,7 @@ priv fn default_text(mut rt: js.Runtime, text: str, kind: Trust, sink: str) -> O
 priv fn types_breach(mut rt: js.Runtime, sink: str, text: str) {
     for i in 0..rt.host.view.csp.len() {
         if !wants_types(rt.host.view.csp[i]) { continue }
-        let report = rt.host.view.csp[i].report
-        let k = rt.host.view.csp[i].rules.find_index({ r => r.name == "require-trusted-types-for" }) ?? continue
-        let all = csp_text(rt.host.view.csp[i].rules[k])
-        csp_breach(mut rt.host, "require-trusted-types-for", all, "trusted-types-sink", report, base.NO_NODE)
+        csp_breach(mut rt.host, "require-trusted-types-for", i, "trusted-types-sink", base.NO_NODE)
         breach_sample(mut rt.host, "$sink|${first_units(text, 40)}")
     }
 }
@@ -87,9 +84,8 @@ priv fn check_policy_name(mut rt: js.Runtime, name: str) fails { js.Throw } {
         let doubled = r.sources.any({ s => base.own(s).ascii_lower_str() == "'allow-duplicates'" })
         let named = r.sources.any({ s => s == "*" || s == name })
         if named && !(again && !doubled) { continue }
-        let all = csp_text(r)
         let report = rt.host.view.csp[i].report
-        csp_breach(mut rt.host, "trusted-types", all, "trusted-types-policy", report, base.NO_NODE)
+        csp_breach(mut rt.host, "trusted-types", i, "trusted-types-policy", base.NO_NODE)
         breach_sample(mut rt.host, first_units(name, 40))
         if !report { refused = true }
     }

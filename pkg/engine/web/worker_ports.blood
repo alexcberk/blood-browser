@@ -3,20 +3,42 @@ namespace web
 /// Endpoint ids are page-local, never JS object addresses. After the first
 /// cross-realm transfer, a pair stays routed even if returned to its sender.
 /// The low bit selects an end. Only a destination realm may read its root.
-@derive(Copy)
-priv struct PortRoute { doc: u32 = NO_SLOT, root: u32 = NO_SLOT }
+priv struct PortRoute {
+    doc: u32 = NO_SLOT
+    root: u32 = NO_SLOT
+    enabled: bool = false
+    inbox: Vec<u32> = []
+}
+
+priv fn detach_route(mut rt: js.Runtime, id: u32) {
+    let root = rt.host.platform.routes[id].root
+    if rt.host.platform.routes[id].doc == rt.host.at && root != NO_SLOT { rt.unroot(js.Root { ix: root }) }
+    rt.host.platform.routes[id].root = NO_SLOT
+    rt.host.platform.routes[id].enabled = false
+}
+
+priv fn discard_port_mail(mut h: Host, inbox: [u32]) {
+    for id in inbox { let _ = take_mail(mut h, id) }
+}
+
+priv fn release_local_inbox(mut h: Host, ix: u32) {
+    let inbox = std.mem.take(mut h.slots.message_port.at[ix].inbox)
+    discard_port_mail(mut h, inbox)
+}
 
 priv fn close_route(mut rt: js.Runtime, id: u32) {
     if id >= rt.host.platform.routes.len() { return }
-    let old = rt.host.platform.routes[id]
-    if old.doc == rt.host.at && old.root != NO_SLOT { rt.unroot(js.Root { ix: old.root }) }
+    detach_route(mut rt, id)
+    let inbox = std.mem.take(mut rt.host.platform.routes[id].inbox)
+    discard_port_mail(mut rt.host, inbox)
     rt.host.platform.routes[id] = PortRoute {}
 }
 priv fn own_route(mut rt: js.Runtime, id: u32, port: js.Value) {
     if id >= rt.host.platform.routes.len() { return }
     let root = rt.root(port)
-    close_route(mut rt, id)
-    rt.host.platform.routes[id] = PortRoute { doc: rt.host.at, root: root.ix }
+    detach_route(mut rt, id)
+    rt.host.platform.routes[id].doc = rt.host.at
+    rt.host.platform.routes[id].root = root.ix
 }
 
 priv fn move_endpoint(mut rt: js.Runtime, r: Ref, doc: u32) -> u32 {
@@ -24,16 +46,22 @@ priv fn move_endpoint(mut rt: js.Runtime, r: Ref, doc: u32) -> u32 {
     let id = old.route
     if id == NO_SLOT {
         id = rt.host.platform.routes.len().to_u32()
-        rt.host.platform.routes.push(PortRoute {})
+        rt.host.platform.routes.push(PortRoute { inbox: std.mem.take(mut old.inbox) })
         rt.host.platform.routes.push(PortRoute {})
         let peer = unwrap(rt, old.peer)
         if peer.cls == CLS_MESSAGE_PORT {
             rt.host.slots.message_port.at[peer.ix].route = id+1
             rt.host.slots.message_port.at[peer.ix].peer = js.NULL
             own_route(mut rt, id+1, old.peer)
+            rt.host.platform.routes[id+1].inbox = std.mem.take(mut rt.host.slots.message_port.at[peer.ix].inbox)
+            rt.host.platform.routes[id+1].enabled = rt.host.slots.message_port.at[peer.ix].started
         }
-    } else { close_route(mut rt,id) }
-    rt.host.platform.routes[id] = PortRoute { doc }
+    } else { detach_route(mut rt,id) }
+    rt.host.platform.routes[id].doc = doc
+    if !rt.host.graphics.driver.is_empty() && rt.host.graphics.outbox.len() < 128 {
+        let n = rt.host.platform.routes[id].inbox.len()
+        rt.host.graphics.outbox.push(GraphicsPacket { owner: 0, text: "port transfer queued $n" })
+    }
     id
 }
 
@@ -76,7 +104,7 @@ priv fn prepare_graph(mut rt: js.Runtime, value: js.Value, transfer: [js.Value])
             transferable_media(mut rt,r)?
         } else if js.platform_span(rt,v).is_none() { fail clone_error(mut rt) }
     }
-    if rt.host.platform.routes.len()+2*graph.ports.len() > 32768 { fail win_error(mut rt,"QuotaExceededError","Too many transferred ports") }
+    if rt.host.platform.routes.len()+2*graph.ports.len() > MAX_PORT_ROUTES { fail win_error(mut rt,"QuotaExceededError","Too many transferred ports") }
     graph
 }
 

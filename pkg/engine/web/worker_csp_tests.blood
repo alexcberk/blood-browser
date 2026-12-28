@@ -57,6 +57,27 @@ test "a data worker inherits script-src when importing a script" {
     assert p.evaluate("result")? == "\"NetworkError\""
 }
 
+test "a blocked worker import reports the complete inherited policy on a branded event" {
+    let p = worker_policy_page("worker-src data:; script-src 'none'; connect-src 'none'")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var report, getter = Object.getOwnPropertyDescriptor(SecurityPolicyViolationEvent.prototype, 'originalPolicy').get;
+        const source = `
+          addEventListener('securitypolicyviolation', e => {
+            const read = Object.getOwnPropertyDescriptor(SecurityPolicyViolationEvent.prototype, 'originalPolicy').get;
+            postMessage([read.call(e), e.isTrusted, e.effectiveDirective, e.blockedURI, e.disposition]);
+          });
+          try { importScripts('data:text/javascript,0') } catch (_) {}
+        `;
+        const worker = new Worker('data:text/javascript,' + encodeURIComponent(source));
+        worker.onmessage = e => { report = e.data };
+    """)?
+    assert worker_wait(mut p, "!!report")
+    assert p.evaluate("report.join('|')")? == "\"worker-src data:; script-src 'none'; connect-src 'none'|true|script-src|data|enforce\""
+    assert p.evaluate("getter.toString()")? == "\"function get originalPolicy() { [native code] }\""
+    assert p.evaluate("try { getter.call(SecurityPolicyViolationEvent.prototype); false } catch (e) { e instanceof TypeError }")? == "true"
+}
+
 
 test "worker policy violations name the scheme of local scripts" {
     let p = worker_policy_page("child-src 'none'")?

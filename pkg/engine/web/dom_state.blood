@@ -3,6 +3,7 @@
 namespace web
 
 pub struct DomState {
+    priv shared_slots: Vec<SharedSlot> = []
     /// Dispatcher of translated promises, and the last exception that crossed worlds: dom_world.blood.
     pub crossing: u32 = 0
     pub thrown: Thrown = Thrown {}

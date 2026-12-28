@@ -419,6 +419,7 @@ pub fn ImageSlot.name(s: ImageSlot) -> view str { if s.key.is_empty() { s.url } 
 priv struct Parked { doc: dom.Document, view: View }
 
 pub linear struct Host {
+    pub graphics: GraphicsPort = GraphicsPort {}
     pub observe: bool = false
     pub observation: u32 = 0
     pub cause: Cause = Cause {}

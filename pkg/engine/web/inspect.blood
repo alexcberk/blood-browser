@@ -541,7 +541,7 @@ pub fn tools_bind(mut rt: js.Runtime, name: str) {
 
 /// Also run for fresh documents while an adapter override is active.
 pub fn expose_adapter(mut rt: js.Runtime) {
-    if !WindowOrWorkerGlobalScope_is_secure_context(rt.host.doc) { return }
+    if !secure_document(rt.host.doc) { return }
     let nav = Window_navigator(mut rt)
     let key = rt.key("bluetooth")
     if (rt.get_own(nav.ix(),key) ?? return).is_some() { return }
@@ -958,7 +958,7 @@ pub struct TestRegistration {
 }
 
 pub fn expose_test_credentials(mut rt: js.Runtime) {
-    if !WindowOrWorkerGlobalScope_is_secure_context(rt.host.doc) { return }
+    if !secure_document(rt.host.doc) { return }
     let win = rt.host.window_of(rt.host.at)
     let u = std.url.parse(rt.host.doc.url) ?? return
     if !(u.host is "localhost" | "127.0.0.1" | "[::1]" || u.host.ends_with(".localhost")) { return }

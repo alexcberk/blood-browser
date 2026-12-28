@@ -1,10 +1,23 @@
 /// `document.open` and `document.close`: a script empties a finished document and writes a new one
-/// into it. The window, its globals and the address stay.
+/// into it. The window and its globals stay.
 namespace web
 
 pub fn document_open(mut rt: js.Runtime) {
     // While the parser runs a script of its own document, `open` does nothing.
     if !rt.host.view.parser.is_empty() && !rt.host.view.scripts.opened { return }
+    // A parent writing a child supplies the new document address. An
+    // ordinary open from the same document keeps its fragment.
+    let from = rt.host.html_api.bridge.entry_doc
+    let doc = rt.host.at
+    if from < rt.host.documents() && from != doc && frame_access(rt.host, from, doc) {
+        let url = strip_fragment(frame_tree(rt.host, from).url)
+        rt.host.doc.url = url.clone()
+        rt.host.doc.base_url = ""
+        rt.host.view.base_before = ""
+        rt.host.view.base_node = base.NO_NODE
+        rt.host.view.blank = false
+        journal_address(mut rt.host, doc, url)
+    }
     // Listeners of the window and of all that is in the document go with it.
     let gone: Vec<Ref> = []
     for key in rt.host.events.index.keys_view() {

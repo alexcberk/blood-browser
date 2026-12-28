@@ -116,6 +116,7 @@ pub fn open_world(mut rt: js.Runtime, key: str) -> Option<u32> {
     rt.realm = realm
     sync_world(mut rt)
     install_bindings(mut rt, false)
+    install_shared_memory(mut rt)
     let root = rt.host.doc.root
     let doc = wrap_node(mut rt, root)
     install_loop(mut rt, doc)
