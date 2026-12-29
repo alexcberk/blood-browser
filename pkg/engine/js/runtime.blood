@@ -243,7 +243,7 @@ pub linear struct Runtime {
     priv sifted_from: u64 = 0
     priv sifted_to: u64 = 0
     pub free_lists: Vec<u32>
-    pub runs: Vec<u64>
+    pub runs: std.BinaryHeap<u64>
     pub latin: Vec<u8>
     pub wide: Vec<u16>
     /// Contents of array buffers.

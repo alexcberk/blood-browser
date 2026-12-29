@@ -114,23 +114,22 @@ pub fn Runtime.alloc_slow(mut rt: Runtime, words: u32) -> u32 {
             return at
         }
     }
-    // The newest free runs, a few of them; the rest wait for smaller requests.
-    let n = rt.runs.len()
-    for back in 0u64..std.num.min(n, 8) {
-        let i = n - 1 - back
-        let run = rt.runs[i]
+    // Length occupies the high half. Large scratch arrays can reclaim an
+    // older free run even after many smaller runs were retired above it.
+    if rt.runs.peek_cloned() is .Some(run) {
         let len = (run >> 32).to_u32()
         if len >= words {
             let at = run.to_u32()
-            let _ = try rt.runs.swap_remove(i)
-            hand_out(mut rt, at, at + len)
+            let _ = rt.runs.pop()
+            let take = if words >= 1024 { words } else { std.num.min(len, REGION) }
+            hand_out(mut rt, at, at + take)
+            rt.retire(at + take, at + len)
             if words >= 1024 {
-                rt.retire(at + words, at + len)
                 return at
             }
             rt.retire(rt.bump, rt.bump_end)
             rt.bump = at + words
-            rt.bump_end = at + len
+            rt.bump_end = at + take
             return at
         }
     }
