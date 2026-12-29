@@ -5,11 +5,15 @@ namespace web
 pub struct CanvasBook {
     priv placeholders: Map<u64, Handle> = Map.new()
     priv nodes: Map<u64, Ref> = Map.new()
+    // A worker's Ref can only be read in the runtime that holds its canvas.
+    priv remote: Map<u64, CanvasSource> = Map.new()
     priv pictures: Map<u64, u32> = Map.new()
     /// Files that scripts drew lately, decoded. An animation draws the same few every frame.
     priv decoded: Vec<DecodedPicture> = []
     priv draws: u64 = 0
 }
+@derive(Copy)
+priv struct CanvasSource { key: u64, doc: u32, ctx: Ref }
 priv struct DecodedPicture { ix: u32, bytes: u64, used: u64, bm: raster.Bitmap }
 priv const DECODED_BYTES: u64 = 33_554_432
 
@@ -313,9 +317,10 @@ pub fn OffscreenCanvas_get_context(mut rt: js.Runtime, this: Handle, name: Offsc
         wrap_offscreen_canvas_rendering_context2_d(mut rt,id)
     }
     rt.host.slots.offscreen_canvas.at[this.ix].context = obj
-    if rt.host.slots.offscreen_canvas.at[this.ix].placeholder is .Some(key) {
+    if rt.host.slots.offscreen_canvas.at[this.ix].placeholder is .Some(key) && rt.host.canvases.placeholders.contains(key) {
         let r = unwrap(rt,obj)
-        rt.host.canvases.nodes.insert(key,r)
+        if key >> 32 == rt.host.at.to_u64() { rt.host.canvases.nodes.insert(key,r) }
+        else { rt.host.canvases.remote.insert(key,CanvasSource { key,doc:rt.host.at,ctx:r }) }
     }
     if gl { return gl_context(mut rt,obj,owner,attrs) }
     obj
@@ -348,8 +353,20 @@ pub fn CanvasState_reset(mut rt: js.Runtime, this: Ref) {
     }
 }
 
+priv fn CanvasBook.sources(b: CanvasBook) -> Vec<CanvasSource> {
+    let all: Vec<CanvasSource> = []
+    for key in b.nodes.keys_view() {
+        if b.nodes.lookup(key) is .Some(ctx) { all.push(CanvasSource { key,doc:(key >> 32).to_u32(),ctx }) }
+    }
+    for key in b.remote.keys_view() {
+        if b.remote.lookup(key) is .Some(source) { all.push(source) }
+    }
+    move all
+}
+
 priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
-    for k in h.canvases.nodes.keys_view() {
+    for source in h.canvases.sources() {
+        let k = source.key
         if k >> 32 != h.at.to_u64() { continue }
         let n = base.NodeId { ix: k.to_u32() }
         let w = HTMLCanvasElement_width(h.doc, n).to_f32()
@@ -361,15 +378,17 @@ priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
 /// Outside dispatch the document’s slots live in its idle runtime.
 /// Read the owning realm directly instead of building a document-to-realm table.
 priv fn cv_prepare(mut p: Page) {
-    for k in p.host.canvases.nodes.keys_view() {
-        let doc = k >> 32
-        if doc != p.host.at && doc >= p.host.parked.len() { continue }
+    for source in p.host.canvases.sources() {
+        let k = source.key
+        let doc = (k >> 32).to_u32()
+        if doc >= p.host.documents() || source.doc >= p.host.documents() { continue }
+        if frame_view(p.host,doc).gone || frame_view(p.host,doc).retired { continue }
+        if frame_view(p.host,source.doc).gone || frame_view(p.host,source.doc).retired { continue }
         let n = base.NodeId { ix:k.to_u32() }
         if doc == p.host.at && p.host.box_of(n).is_none() { continue }
-        let .Some(r) = p.host.canvases.nodes.lookup(k) else { continue }
-        let realm = if doc == p.host.at { p.host.view.scripts.realm } else { p.host.parked[doc].view.scripts.realm }
+        let realm = frame_view(p.host,source.doc).scripts.realm
         if realm >= p.runtimes.len_linear() { continue }
-        let picture = paint.Picture.Pixels(cv_srgb(cv(p.runtimes[realm], r)))
+        let picture = paint.Picture.Pixels(cv_srgb(cv(p.runtimes[realm], source.ctx)))
         if p.host.canvases.pictures.lookup(k) is .Some(i) && i < p.host.pictures.items.len() {
             p.host.pictures.items[i] = move picture
         } else {
