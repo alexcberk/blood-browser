@@ -74,6 +74,9 @@ connections to certificate-pinned public IPv4 endpoints. These adapters
 implement the subset used here. They do not implement every web API.
 
 The canvas adapter records copies by value when a page encodes them.
+Compute and render passes record bind groups without invoking another
+pass's public methods. Render bundles and render passes have independent
+prototypes, so a page can instrument one without changing the other.
 It presents at the end of a turn, with at most one readback in flight
 and one newer frame waiting per surface. The resource table limits each
 device to 8,192 handles and charges at most 128 MiB for buffers, queries

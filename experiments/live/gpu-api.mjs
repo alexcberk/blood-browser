@@ -104,14 +104,17 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
   class GPUQuerySet {
     destroy() { submit('destroy', this.device, ref(this)) }
   }
-  class GPURenderPipeline {
-    getBindGroupLayout(index) {
-      const layout = new GPUBindGroupLayout()
-      create(layout, this.device, 'getBindGroupLayout', [ref(this), index])
-      return layout
-    }
+  class GPURenderPipeline {}
+  class GPUComputePipeline {}
+  for (const ctor of [GPURenderPipeline, GPUComputePipeline]) {
+    Object.assign(ctor.prototype, {
+      getBindGroupLayout(index) {
+        const layout = new GPUBindGroupLayout()
+        create(layout, this.device, 'getBindGroupLayout', [ref(this), index])
+        return layout
+      }
+    })
   }
-  class GPUComputePipeline extends GPURenderPipeline {}
   // A page may instrument each pass prototype independently. Re-entering a
   // public method on the other prototype can send a wrapper back into itself.
   function recordBindGroup(actions, index, group, offsets = [], start = 0, length = offsets.length - start) {
@@ -128,27 +131,19 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
   }
   class GPURenderPassEncoder {
     constructor(list) { this.actions = list }
-    setPipeline(pipeline) { this.actions.push(['pipeline', ref(pipeline)]) }
-    setBindGroup(index, group, ...rest) { recordBindGroup(this.actions, index, group, ...rest) }
     setStencilReference(value) { this.actions.push(['stencil',value]) }
     beginOcclusionQuery(index) { this.actions.push(['beginOcclusion',index]) }
     endOcclusionQuery() { this.actions.push(['endOcclusion']) }
     setBlendConstant(value) { this.actions.push(['blend', snapshot(value)]) }
-    setVertexBuffer(slot, buffer, offset = 0, size) { this.actions.push(['vertex', slot, ref(buffer), offset, size]) }
-    setIndexBuffer(buffer, format, offset = 0, size) { this.actions.push(['index', ref(buffer), format, offset, size]) }
     setViewport(...args) { this.actions.push(['viewport', ...args]) }
     setScissorRect(...args) { this.actions.push(['scissor', ...args]) }
-    draw(...args) { this.actions.push(['draw', ...args]) }
-    drawIndexed(...args) { this.actions.push(['drawIndexed', ...args]) }
-    drawIndirect(buffer, offset) { this.actions.push(['drawIndirect', ref(buffer), offset]) }
-    drawIndexedIndirect(buffer, offset) { this.actions.push(['drawIndexedIndirect', ref(buffer), offset]) }
     executeBundles(bundles) { this.actions.push(['bundles', Array.from(bundles, ref)]) }
     end() { this.actions = null }
   }
   class GPURenderBundle {}
-  class GPURenderBundleEncoder extends GPURenderPassEncoder {
+  class GPURenderBundleEncoder {
     constructor(device, desc) {
-      super([])
+      this.actions = []
       this.device = device
       this.desc = { ...desc, colorFormats: Array.from(desc.colorFormats) }
     }
@@ -158,6 +153,20 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
       this.actions = null
       return bundle
     }
+  }
+  // WebGPU mixes the same draw commands into two independent interfaces.
+  // A bundle has no viewport, attachment or pass-ending methods.
+  for (const ctor of [GPURenderPassEncoder, GPURenderBundleEncoder]) {
+    Object.assign(ctor.prototype, {
+      setPipeline(pipeline) { this.actions.push(['pipeline', ref(pipeline)]) },
+      setBindGroup(index, group, ...rest) { recordBindGroup(this.actions, index, group, ...rest) },
+      setVertexBuffer(slot, buffer, offset = 0, size) { this.actions.push(['vertex', slot, ref(buffer), offset, size]) },
+      setIndexBuffer(buffer, format, offset = 0, size) { this.actions.push(['index', ref(buffer), format, offset, size]) },
+      draw(...args) { this.actions.push(['draw', ...args]) },
+      drawIndexed(...args) { this.actions.push(['drawIndexed', ...args]) },
+      drawIndirect(buffer, offset) { this.actions.push(['drawIndirect', ref(buffer), offset]) },
+      drawIndexedIndirect(buffer, offset) { this.actions.push(['drawIndexedIndirect', ref(buffer), offset]) },
+    })
   }
   // Dictionaries and sequences are consumed when a command is recorded.
   // Renderers reuse the same origin and extent for a whole grid of copies.
@@ -202,7 +211,7 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
     }
   }
   const stage = s => ({ ...s, module: ref(s.module) })
-  for (const ctor of [GPUCommandEncoder, GPURenderPassEncoder, GPUComputePassEncoder]) {
+  for (const ctor of [GPUCommandEncoder, GPURenderPassEncoder, GPURenderBundleEncoder, GPUComputePassEncoder]) {
     Object.assign(ctor.prototype, {
       pushDebugGroup(label) { this.actions.push(['pushDebugGroup',String(label)]) },
       popDebugGroup() { this.actions.push(['popDebugGroup']) },
