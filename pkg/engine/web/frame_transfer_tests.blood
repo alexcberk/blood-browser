@@ -1,0 +1,24 @@
+namespace web
+
+test "a page transfers an ArrayBuffer made in a same-origin frame" {
+    let p = input_page("""
+        <iframe srcdoc='<script>function make(n) { return new Uint8Array([n,2,3,4]).buffer }</script>'></iframe>
+        """)?
+    defer p.close()
+    let _ = p.evaluate("""
+        var answer = "", cloned = "";
+        const sent = frames[0].make(7), {port1, port2} = new MessageChannel();
+        port2.onmessage = e => {
+          answer = [e.data instanceof ArrayBuffer, e.data.byteLength, new Uint8Array(e.data)[0], sent.byteLength].join("|")
+        };
+        try { port1.postMessage(sent, [sent]) } catch (e) { answer = e.name }
+        try {
+          const kept = frames[0].make(9), copy = structuredClone(kept, {transfer: [kept]});
+          cloned = [copy instanceof ArrayBuffer, copy.byteLength, new Uint8Array(copy)[0], kept.byteLength].join("|")
+        } catch (e) { cloned = e.name }
+        true
+        """)?
+    p.wait(.Function("answer !== ''"), 1500)?
+    assert p.evaluate("answer")? == "\"true|4|7|0\""
+    assert p.evaluate("cloned")? == "\"true|4|9|0\""
+}

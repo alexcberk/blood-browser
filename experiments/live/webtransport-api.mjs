@@ -18,15 +18,25 @@ export function transportAPI({ request, submit, id }) {
   const call = (s,op,channel=0,args=[],data) =>
     request('wt:'+op,s.id,channel,args,data).catch(() => { throw lost() })
   function writable(s,key) {
+    let local = false
     return new WritableStream({
+      start(controller) {
+        // STOP_SENDING can arrive after write() already succeeded.
+        const watch = async () => {
+          const channel = typeof key === 'number' ? key : await key
+          const error = await call(s,'writerClosed',channel)
+          if (!local && error) controller.error(new WebTransportError(error))
+        }
+        watch().catch(() => { if (!local) controller.error(lost()) })
+      },
       async write(chunk) {
         // Blood copies the exact byte span in the view's owning realm.
         if (chunk === undefined) throw new TypeError('Expected a BufferSource')
         const channel = typeof key === 'number' ? key : await key
         return call(s,'write',channel,[],chunk)
       },
-      async close() { return call(s,'finish',await key) },
-      async abort() { return call(s,'abort',await key) },
+      async close() { local=true; return call(s,'finish',await key) },
+      async abort() { local=true; return call(s,'abort',await key) },
     })
   }
   function readable(s,key,kind) {

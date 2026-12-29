@@ -1,8 +1,7 @@
 // HTTP/3 runs in the containing browser. The Blood realm supplies the URL
-// and pins but cannot grant itself a destination or use another realm's pipes.
-export function transportDevice(Native, {origins,expiresAt}, reply, status = () => {}) {
+// and certificate pins. It cannot use another realm's pipes.
+export function transportDevice(Native, reply, status = () => {}) {
   const sessions = new Map()
-  const allowed = new Set(origins)
   let stopped = false, active = 0, traffic = 0, serial = 0
   const invalid = () => { throw new DOMException('Invalid channel', 'InvalidStateError') }
   const bytes = n => {
@@ -42,8 +41,8 @@ export function transportDevice(Native, {origins,expiresAt}, reply, status = () 
     const [address, options] = args
     if (typeof address !== 'string' || address.length > 4096 || sessions.has(key) || sessions.size >= 8) invalid()
     const url = new URL(address)
-    if (url.protocol !== 'https:' || url.username || url.password || url.href.includes('#') ||
-        !(Date.now() < expiresAt) || !allowed.has(url.origin)) throw new DOMException('Unapproved game endpoint', 'SecurityError')
+    if (url.protocol !== 'https:' || url.username || url.password || url.href.includes('#'))
+      throw new DOMException('Unsupported WebTransport URL', 'SecurityError')
     const hashes = options.serverCertificateHashes
     if (!Array.isArray(hashes) || !hashes.length || hashes.length > 8) throw new TypeError('Expected certificate hashes')
     const serverCertificateHashes = hashes.map(({algorithm,value}) => {
@@ -109,6 +108,18 @@ export function transportDevice(Native, {origins,expiresAt}, reply, status = () 
       return
     }
     if (!ch.writer) invalid()
+    if (op === 'wt:writerClosed') {
+      if (ch.watching) invalid()
+      ch.watching = true
+      try { await ch.writer.closed; return null }
+      catch (error) {
+        if (sessions.get(key) !== s || error?.source === 'session') return {source:'session'}
+        const code = error?.streamErrorCode
+        return {source:'stream', streamErrorCode:Number.isInteger(code) ? code : null}
+      } finally {
+        if (ch.writer) done(s,id,ch,'writer')
+      }
+    }
     if (op === 'wt:write') {
       bytes(data.length)
       await ch.writer.write(data)

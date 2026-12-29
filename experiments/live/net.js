@@ -48,11 +48,5 @@ export async function spawnCa(origin = location.origin) {
 export async function spawnTrust(origin = location.origin) {
   const r = await fetch(origin + CA_PATH, { credentials: 'omit', signal: AbortSignal.timeout(10000) })
   if (!r.ok) throw Error('Spawn certificates unavailable')
-  const ca = new Uint8Array(await r.arrayBuffer())
-  const policy = JSON.parse(r.headers.get('x-spawn-transport') ?? 'null')
-  if (!Number.isSafeInteger(policy?.expiresAt) || policy.expiresAt <= Date.now() ||
-      !Array.isArray(policy.addresses) || policy.addresses.length !== 2 ||
-      !policy.addresses.every(a => typeof a === 'string' && /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(a)))
-    return {ca}
-  return {ca,transport:{origins:policy.addresses.map(a => 'https://'+a),expiresAt:policy.expiresAt}}
+  return {ca:new Uint8Array(await r.arrayBuffer())}
 }

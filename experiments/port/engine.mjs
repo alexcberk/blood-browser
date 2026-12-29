@@ -6,7 +6,7 @@ import { games } from './catalog.mjs'
 import { transportDevice } from './webtransport-device.mjs'
 
 const utf8 = new TextEncoder(), decoder = new TextDecoder('utf-8',{fatal:true})
-export function createPort({ module, net, gpu, transport, project, font, ca, width, height, frame, status }) {
+export function createPort({ module, net, gpu, project, font, ca, width, height, frame, status }) {
   if (!Number.isInteger(project) || project < 1 || project > Object.keys(games).length) throw Error('Unknown project.')
   const pending = []
   let queued = 0, closed = false, ack = false, lastFrame = -Infinity
@@ -28,8 +28,8 @@ export function createPort({ module, net, gpu, transport, project, font, ca, wid
     if (bytes) enqueue(bytes)
   }
   const graphics = displayGPU(gpu,respond,status)
-  const quic = transport && typeof globalThis.WebTransport === 'function'
-    ? transportDevice(globalThis.WebTransport,transport,respond,status) : null
+  const quic = typeof globalThis.WebTransport === 'function'
+    ? transportDevice(globalThis.WebTransport,respond,status) : null
   function output(kind,owner,ptr,size,start,length) {
     if (closed) return
     if (kind===1) {

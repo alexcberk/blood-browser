@@ -198,7 +198,7 @@ priv fn transfer_message(mut rt: js.Runtime, value: js.Value, transfer: [js.Valu
             ports.push(v)
         } else if r.cls == CLS_IMAGE_BITMAP || r.cls == CLS_OFFSCREEN_CANVAS {
             seen.insert(item.ix(),cv_transfer_target(mut rt,r)?)
-        } else if rt.class_of(item) != js.CLASS_ARRAY_BUFFER || js.platform_span(rt, item).is_none() {
+        } else if !local_or_far_buffer(mut rt, item, false)? {
             fail clone_error(mut rt)
         }
     }
@@ -211,7 +211,7 @@ priv fn transfer_message(mut rt: js.Runtime, value: js.Value, transfer: [js.Valu
             if rt.host.slots.message_port.at[r.ix].closed { fail clone_error(mut rt) }
         } else if r.cls == CLS_IMAGE_BITMAP || r.cls == CLS_OFFSCREEN_CANVAS {
             cv_transferable(rt,r) catch { NotFound {} => fail clone_error(mut rt) }
-        } else if js.platform_span(rt, item).is_none() { fail clone_error(mut rt) }
+        } else if !local_or_far_buffer(mut rt, item, false)? { fail clone_error(mut rt) }
     }
     commit_streams(mut rt,transfer,tickets)?
     let i: u64 = 0
@@ -222,7 +222,7 @@ priv fn transfer_message(mut rt: js.Runtime, value: js.Value, transfer: [js.Valu
             if seen.lookup(item.ix()) is .Some(target) { cv_detach(mut rt,r,target) }
             continue
         }
-        if r.cls != CLS_MESSAGE_PORT { js.platform_detach(mut rt, item); continue }
+        if r.cls != CLS_MESSAGE_PORT { let _ = local_or_far_buffer(mut rt, item, true)?; continue }
         let peer = unwrap(rt, rt.host.slots.message_port.at[r.ix].peer)
         if peer.cls == CLS_MESSAGE_PORT { rt.host.slots.message_port.at[peer.ix].peer = ports[i] }
         let to = unwrap(rt, ports[i])

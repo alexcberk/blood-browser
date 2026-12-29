@@ -215,6 +215,26 @@ priv fn far_object(rt: js.Runtime, v: js.Value) -> Option<PeerRef> {
     if r.ix == 0 || r.ix == FAR_LOCATION || r.callable { .None } else { .Some(r) }
 }
 
+/// Whether `v` is an ArrayBuffer to transfer: this heap's own, or one a same-origin frame made, which this
+/// heap holds through a proxy. In Chrome both frames share one agent, so it moves like any other.
+/// `detach` detaches it where it lives.
+priv fn local_or_far_buffer(mut rt: js.Runtime, v: js.Value, detach: bool) -> bool fails { js.Throw } {
+    if far_object(rt, v) is .Some(r) {
+        let back = peer_enter(mut rt, r.doc)?
+        let there = try peer_proxy(mut rt, r)
+        let ok = false
+        if there is .Ok(x) {
+            ok = rt.class_of(x) == js.CLASS_ARRAY_BUFFER && js.platform_span(rt, x).is_some()
+            if ok && detach { js.platform_detach(mut rt, x) }
+        }
+        peer_leave(mut rt, back)
+        return ok
+    }
+    let ok = rt.class_of(v) == js.CLASS_ARRAY_BUFFER && js.platform_span(rt, v).is_some()
+    if ok && detach { js.platform_detach(mut rt, v) }
+    ok
+}
+
 priv fn wire_decode(mut rt: js.Runtime, mut graph: WireGraph) -> js.Value fails { js.Throw } {
     wire_decode_ports(mut rt, mut graph, [])?
 }

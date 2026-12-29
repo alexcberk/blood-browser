@@ -89,7 +89,7 @@ priv fn prepare_graph(mut rt: js.Runtime, value: js.Value, transfer: [js.Value])
         } else if r.cls == CLS_IMAGE_BITMAP || r.cls == CLS_OFFSCREEN_CANVAS {
             transferable_media(mut rt,r)?
             let _ = graph.canvases.insert(v.ix())
-        } else if rt.class_of(v) != js.CLASS_ARRAY_BUFFER || js.platform_span(rt,v).is_none() {
+        } else if !local_or_far_buffer(mut rt,v,false)? {
             fail clone_error(mut rt)
         }
     }
@@ -102,7 +102,7 @@ priv fn prepare_graph(mut rt: js.Runtime, value: js.Value, transfer: [js.Value])
             if rt.host.slots.message_port.at[r.ix].closed { fail clone_error(mut rt) }
         } else if graph.canvases.contains(v.ix()) {
             transferable_media(mut rt,r)?
-        } else if js.platform_span(rt,v).is_none() { fail clone_error(mut rt) }
+        } else if !local_or_far_buffer(mut rt,v,false)? { fail clone_error(mut rt) }
     }
     if rt.host.platform.routes.len()+2*graph.ports.len() > MAX_PORT_ROUTES { fail win_error(mut rt,"QuotaExceededError","Too many transferred ports") }
     graph
@@ -115,7 +115,7 @@ priv fn commit_graph(mut rt: js.Runtime, doc: u32, transfer: [js.Value], mut gra
         let r = unwrap(rt,v)
         if r.cls == CLS_MESSAGE_PORT { graph.routes.push(move_endpoint(mut rt,r,doc)) }
         else if graph.canvases.contains(v.ix()) { move_media(mut rt,mut graph,r,v.ix()) }
-        else { js.platform_detach(mut rt, v) }
+        else { let _ = local_or_far_buffer(mut rt,v,true)? }
     }
     graph.canvases = Set.new()
     graph.ports = Map.new()

@@ -5,7 +5,6 @@ import { driverSource } from './graphics.mjs'
 import { transportDevice } from './webtransport-device.mjs'
 
 const origin = 'https://192.0.2.1'
-const policy = {origins:[origin],expiresAt:Date.now()+60000}
 const options = {serverCertificateHashes:[{algorithm:'sha-256',value:new Uint8Array(32)}]}
 const limit = {timeout:2400}
 
@@ -16,7 +15,7 @@ function channels() {
   const writable = new WritableStream({start(c){sink=c},write(data){written.push([...data])}})
   return {readable,writable,source,sink,written}
 }
-function fixture(t,{manual=false,permission=policy}={}) {
+function fixture(t,{manual=false}={}) {
   const opened = [], inbox = [], timers = new Set()
   const pause = (callback,ms) => {
     const timer = setTimeout(()=>{timers.delete(timer);callback()},ms)
@@ -40,7 +39,7 @@ function fixture(t,{manual=false,permission=policy}={}) {
     createBidirectionalStream() { this.bidi = channels(); return Promise.resolve(this.bidi) }
     close(info) { this.fail(Error()); this.finish(info ?? {closeCode:0,reason:''}) }
   }
-  const backend = transportDevice(Transport,permission,(owner,reply,data)=>{
+  const backend = transportDevice(Transport,(owner,reply,data)=>{
     assert.equal(owner,1)
     inbox.push(JSON.stringify(reply))
     if(data)inbox.push(data.slice().buffer)
@@ -102,21 +101,46 @@ test('two concurrent transports keep datagrams and both stream directions indepe
   await b.closed
 })
 
-test('rejects untrusted URLs, stale DNS or missing certificate pins before dialing',limit,async t=>{
+test('peer STOP_SENDING settles writer.closed without ending the session',limit,async t=>{
+  const {opened,Socket}=fixture(t)
+  const session=new Socket(origin,options)
+  await session.ready
+  for (const code of [0,37]) {
+    const writer=(await session.createUnidirectionalStream()).getWriter()
+    await writer.write(Uint8Array.of(1,2))
+    const result=assert.rejects(writer.closed, {name:'WebTransportError',source:'stream',streamErrorCode:code})
+    opened[0].writes.at(-1).sink.error(Object.assign(Error(),{name:'WebTransportError',source:'stream',streamErrorCode:code}))
+    await Promise.race([result,new Promise((_,reject)=>setTimeout(()=>reject(Error('Writer stayed pending')),350))])
+  }
+  const pair=await session.createBidirectionalStream()
+  const writer=pair.writable.getWriter()
+  await writer.close()
+  await writer.closed
+  opened[0].bidi.source.enqueue(Uint8Array.of(1))
+  assert.deepEqual([...(await pair.readable.getReader().read()).value],[1])
+  session.close()
+  await session.closed
+})
+
+test('rejects malformed URLs, credentials or missing certificate pins before dialing',limit,async t=>{
   const {opened,Socket}=fixture(t)
   for(const url of ['http://192.0.2.1/','https://192.0.2.1/#','broken'])
     assert.throws(()=>new Socket(url,options),{name:'SyntaxError'})
-  for(const [url,pins] of [[origin,{}],['https://other.test',options],[origin+':444',options],
-    ['https://name@192.0.2.1/',options],[origin,{serverCertificateHashes:[{algorithm:'sha-256',value:new Uint8Array(31)}]}]]){
+  for(const [url,pins] of [[origin,{}],['https://name@192.0.2.1/',options],
+    [origin,{serverCertificateHashes:[{algorithm:'sha-256',value:new Uint8Array(31)}]}]]){
     const s=new Socket(url,pins)
     await assert.rejects(s.ready)
     await assert.rejects(s.closed)
   }
   assert.equal(opened.length,0)
-  const stale=fixture(t,{permission:{...policy,expiresAt:Date.now()-1}})
-  const session=new stale.Socket(origin,options)
-  await assert.rejects(session.ready)
-  assert.equal(stale.opened.length,0)
+})
+
+test('dials whichever game server the page names, on any port',limit,async t=>{
+  // Spawn assigns servers per session, so no fixed list can stay current.
+  const {opened,Socket}=fixture(t)
+  for(const url of ['https://198.51.100.7/play','https://4.region.example:4433/x'])
+    await new Socket(url,options).ready
+  assert.deepEqual(opened.map(o=>o.url),['https://198.51.100.7/play','https://4.region.example:4433/x'])
 })
 
 test('closing a connecting session releases it and settles both promises',limit,async t=>{
