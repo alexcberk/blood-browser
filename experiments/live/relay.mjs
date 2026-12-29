@@ -1,10 +1,10 @@
 // Wisp v1 relay for HTTPS on Spawn's site and game servers.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
-import { BlockList, isIP, isIPv4 } from 'node:net'
+import { isIP, isIPv4 } from 'node:net'
 import { performance } from 'node:perf_hooks'
 import { rootCertificates } from 'node:tls'
-import { spawnHost, RELAY_PATH, CA_PATH, DNS_PATH } from './hosts.js'
+import { spawnHost, isPublicIPv4, RELAY_PATH, CA_PATH, DNS_PATH } from './hosts.js'
 
 const MAX_MESSAGE = 128 * 1024, HIGH = 1 << 20, MAX_BUFFER = 16 << 20
 const CREDIT = 128, MAX_STREAMS = 64, MAX_SESSIONS = 4
@@ -45,8 +45,9 @@ function take(global, client, field, amount, globalBurst, clientBurst, intervalM
 }
 
 function productionPolicy({ origin, ingressAddress, clientIpHeader, limits = {} }) {
-  const publicUrl = new URL(origin)
-  if (publicUrl.protocol !== 'https:' || origin !== publicUrl.origin ||
+  const permitted = new Set(Array.isArray(origin) ? origin : [origin])
+  if (!permitted.size || [...permitted].some(value =>
+      typeof value !== 'string' || !value.startsWith('https://') || new URL(value).origin !== value) ||
       !isIP(ingressAddress) || !isLoopback(ingressAddress) ||
       (clientIpHeader !== undefined && !/^[a-z0-9-]+$/.test(clientIpHeader)))
     throw TypeError('Expected an exact HTTPS origin and trusted loopback ingress')
@@ -55,13 +56,13 @@ function productionPolicy({ origin, ingressAddress, clientIpHeader, limits = {} 
     if (!Object.hasOwn(productionLimits, key) || !Number.isSafeInteger(value) ||
         value < 1 || value > 0x7fffffff) throw RangeError('Invalid relay limit: ' + key)
   const key = randomBytes(32)
-  const signature = (client, expires) =>
+  const signature = (origin, client, expires) =>
     createHmac('sha256', key).update(JSON.stringify([origin, client, expires])).digest()
   return {
-    origin,
+    origin: req => 'https://' + req.headers.host,
     limits: configured,
     client(req) {
-      if (req.socket.remoteAddress !== ingressAddress || req.headers.host !== publicUrl.host) return
+      if (req.socket.remoteAddress !== ingressAddress || !permitted.has(this.origin(req))) return
       if (!clientIpHeader) return 'loopback-ingress'
       const ip = req.headers[clientIpHeader]
       if (typeof ip !== 'string' || ip.includes('%')) return
@@ -73,9 +74,9 @@ function productionPolicy({ origin, ingressAddress, clientIpHeader, limits = {} 
         return [high >> 8, high & 255, low >> 8, low & 255].join('.')
       }
     },
-    issue(client) {
+    issue(req, client) {
       const expires = Date.now() + GRANT_MS
-      return `${GRANT_COOKIE}=${expires}.${signature(client, expires).toString('hex')}; Max-Age=60; Path=/; Secure; HttpOnly; SameSite=Strict`
+      return `${GRANT_COOKIE}=${expires}.${signature(this.origin(req), client, expires).toString('hex')}; Max-Age=60; Path=/; Secure; HttpOnly; SameSite=Strict`
     },
     accepts(req, client) {
       const cookies = (req.headers.cookie ?? '').split(';').map(cookie => cookie.trim())
@@ -86,18 +87,12 @@ function productionPolicy({ origin, ingressAddress, clientIpHeader, limits = {} 
       const expires = Number(match[1])
       const now = Date.now()
       return expires >= now && expires <= now + GRANT_MS &&
-        timingSafeEqual(signature(client, expires), Buffer.from(match[2], 'hex'))
+        timingSafeEqual(signature(this.origin(req), client, expires), Buffer.from(match[2], 'hex'))
     },
   }
 }
 
-const reserved = new BlockList()
-for (const [ip, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
-  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16],
-  ['192.88.99.0', 24], ['168.63.129.16', 32], ['198.18.0.0', 15],
-  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3]]) reserved.addSubnet(ip, bits)
-
-export const isPublicIPv4 = (address) => isIPv4(address) && !reserved.check(address)
+export { isPublicIPv4 }
 
 export async function publicAddresses(name) {
   if (!spawnHost(name) || /[^a-z0-9.-]/.test(name)) throw Error('Unsupported host')
@@ -171,7 +166,7 @@ export function attachSpawnRelay(server, { policyBackend, directBackend, origins
     if (req.url !== RELAY_PATH) return
     socket.on('error', () => socket.destroy())
     const key = req.headers['sec-websocket-key']
-    const client = policy && allowedRequest(req) && req.headers.origin === policy.origin && identify(req)
+    const client = policy && allowedRequest(req) && req.headers.origin === policy.origin(req) && identify(req)
     const permitted = policy
       ? client && take(total, client, 'upgrades', 1, 96, 12, 10_000) &&
         policy.accepts(req, client.id) && client.sessions < limits.clientSessions
@@ -396,7 +391,7 @@ export function attachSpawnRelay(server, { policyBackend, directBackend, origins
       if (req.url !== CA_PATH && !dns && !grant) return false
       const { origin } = req.headers
       if (req.method !== 'GET' || !allowedRequest(req) || (policy
-        ? ((origin !== undefined && origin !== policy.origin) || req.headers['sec-fetch-site'] !== 'same-origin' ||
+        ? ((origin !== undefined && origin !== policy.origin(req)) || req.headers['sec-fetch-site'] !== 'same-origin' ||
           (grant && req.headers['x-spawn-relay-grant'] !== '1'))
         : (origin && !origins.includes(origin)))) {
         res.writeHead(403).end()
@@ -427,7 +422,7 @@ export function attachSpawnRelay(server, { policyBackend, directBackend, origins
         res.setTimeout(6500, () => res.destroy())
       }
       if (grant) {
-        res.writeHead(204, { 'cache-control': 'no-store', 'set-cookie': policy.issue(client.id),
+        res.writeHead(204, { 'cache-control': 'no-store', 'set-cookie': policy.issue(req, client.id),
           'cross-origin-resource-policy': 'same-origin' }).end()
         return true
       }

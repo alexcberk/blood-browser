@@ -4,8 +4,7 @@ import { spawnHost, RELAY_PATH, CA_PATH, DNS_PATH } from './hosts.js'
 
 const relayUrl = (origin) => origin.replace(/^http/, 'ws') + RELAY_PATH
 
-/** For createKernel({ worker: false, net }) inside your own worker.
- * wispBackend comes from the unkernel SDK (vendor/web.mjs). */
+/** The policy and Wisp backends are the network modules of the unkernel SDK. */
 export function spawnNet(wispBackend, { policyBackend, origin = location.origin, headers, log } = {}) {
   // Wisp normally assigns 198.18/15 aliases. Blood rightly treats those
   // addresses as private. Give it genuine public DNS answers instead.
@@ -34,7 +33,7 @@ export function spawnNet(wispBackend, { policyBackend, origin = location.origin,
   }
 }
 
-/** For createKernel({ worker: true, net }), where objects cannot cross threads. */
+/** Transferable configuration for the older, separate Linux worker. */
 export const spawnNetSpec = (origin = location.origin) => ({
   kind: 'net',
   backend: { kind: 'wisp', servers: relayUrl(origin) },

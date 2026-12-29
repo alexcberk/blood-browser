@@ -1,3 +1,5 @@
+import { isPublicIPv4 } from './hosts.js'
+
 // HTTP/3 runs in the containing browser. The Blood realm supplies the URL
 // and certificate pins. It cannot use another realm's pipes.
 export function transportDevice(Native, reply, status = () => {}) {
@@ -41,7 +43,7 @@ export function transportDevice(Native, reply, status = () => {}) {
     const [address, options] = args
     if (typeof address !== 'string' || address.length > 4096 || sessions.has(key) || sessions.size >= 8) invalid()
     const url = new URL(address)
-    if (url.protocol !== 'https:' || url.username || url.password || url.href.includes('#'))
+    if (url.protocol !== 'https:' || url.port || !isPublicIPv4(url.hostname) || url.username || url.password || url.href.includes('#'))
       throw new DOMException('Unsupported WebTransport URL', 'SecurityError')
     const hashes = options.serverCertificateHashes
     if (!Array.isArray(hashes) || !hashes.length || hashes.length > 8) throw new TypeError('Expected certificate hashes')
