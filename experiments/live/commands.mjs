@@ -131,7 +131,8 @@ export function gpuCommands(device) {
   return async function execute({ op, id, args: p }, data) {
     switch (op) {
       case 'createBuffer': {
-        const size = capacity(p[0].size)
+        // Empty vertex and index tables are legal, and still use a handle.
+        const size = p[0].size === 0 ? 0 : capacity(p[0].size)
         put(id, 'buffer', device.createBuffer({ ...p[0], size }), size)
         break
       }
