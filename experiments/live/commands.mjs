@@ -31,6 +31,23 @@ export function gpuCommands(device) {
     if (![w, h, d].every(n => Number.isSafeInteger(n) && n > 0 && n <= 8192)) throw RangeError('Texture dimensions')
     return [w, h, d]
   }
+  // Charge the declared format and every mip level. Count depth formats
+  // at a minimum of four bytes, since a backend may expand them.
+  function textureBytes({ format, sampleCount = 1, mipLevelCount = 1, dimension }, [w, h, d]) {
+    if (typeof format !== 'string' || (sampleCount !== 1 && sampleCount !== 4) ||
+        !Number.isInteger(mipLevelCount) || mipLevelCount < 1 || mipLevelCount > 14)
+      throw RangeError('Texture descriptor')
+    const bytes = ['rgba8unorm', 'rgba8unorm-srgb', 'bgra8unorm', 'bgra8unorm-srgb',
+      'rg11b10ufloat', 'depth16unorm', 'depth32float', 'depth24plus', 'r8unorm'].includes(format) ? 4 : 16
+    let pixels = 0
+    for (let i = 0; i < mipLevelCount; i++) {
+      pixels += w * h * d
+      w = Math.max(1, w >> 1)
+      h = Math.max(1, h >> 1)
+      if (dimension === '3d') d = Math.max(1, d >> 1)
+    }
+    return capacity(pixels * bytes * sampleCount)
+  }
   function source({ texture, ...options }) { return { ...options, texture: get(texture, 'texture') } }
   function destination({ buffer, ...options }) { return { ...options, buffer: get(buffer, 'buffer') } }
   function attachment(value) {
@@ -120,7 +137,7 @@ export function gpuCommands(device) {
       }
       case 'createTexture': {
         const size = extent(p[0].size)
-        const cost = capacity(size[0] * size[1] * size[2] * 16 * (p[0].sampleCount || 1))
+        const cost = textureBytes(p[0], size)
         put(id, 'texture', device.createTexture({ ...p[0], size }), cost)
         break
       }
@@ -205,11 +222,16 @@ export function gpuCommands(device) {
         await buffer.mapAsync(mode, offset, size)
         if (mode === 1) {
           const bytes = new Uint8Array(buffer.getMappedRange(offset, size)).slice()
-          if (p[3] === 'bgra8unorm') {
+          if (p[3] === 'bgra8unorm' || p[3] === 'rgba8unorm') {
+            const bgra = p[3] === 'bgra8unorm'
             for (let i = 0; i + 3 < bytes.length; i += 4) {
-              const b = bytes[i]
-              bytes[i] = bytes[i + 2]
-              bytes[i + 2] = b
+              const alpha = bytes[i + 3]
+              const scale = p[4] === 'premultiplied' && alpha ? 255 / alpha : 1
+              const b = bytes[i + (bgra ? 0 : 2)]
+              bytes[i] = Math.min(255, Math.round(bytes[i + (bgra ? 2 : 0)] * scale))
+              bytes[i + 1] = Math.min(255, Math.round(bytes[i + 1] * scale))
+              bytes[i + 2] = Math.min(255, Math.round(b * scale))
+              if (p[4] === 'opaque') bytes[i + 3] = 255
             }
           }
           return bytes

@@ -6,7 +6,7 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
     STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 })
   const GPUShaderStage = Object.freeze({ VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 })
   const GPUMapMode = Object.freeze({ READ: 1, WRITE: 2 })
-  const canvases = new WeakMap(), active = new Map()
+  const canvases = new WeakMap()
   const bytes = (data, start = 0, size) => {
     const unit = data.BYTES_PER_ELEMENT ?? 1
     const length = size === undefined ? data.byteLength - start * unit : size * unit
@@ -43,7 +43,7 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
       if (this.mapState !== 'unmapped' || size > 16777216 || size <= 0) throw Error('Cannot map buffer')
       this.mapState = 'pending'
       try {
-        const result = await request('map', this.device, ref(this), [mode, offset, size, this.readbackFormat])
+        const result = await request('map', this.device, ref(this), [mode, offset, size, this.readbackFormat, this.alphaMode])
         this.mapping = mode === GPUMapMode.READ ? result : new ArrayBuffer(size)
         this.mode = mode
         this.offset = offset
@@ -130,7 +130,7 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
     setStencilReference(value) { this.actions.push(['stencil',value]) }
     beginOcclusionQuery(index) { this.actions.push(['beginOcclusion',index]) }
     endOcclusionQuery() { this.actions.push(['endOcclusion']) }
-    setBlendConstant(value) { this.actions.push(['blend',value]) }
+    setBlendConstant(value) { this.actions.push(['blend', snapshot(value)]) }
     setVertexBuffer(slot, buffer, offset = 0, size) { this.actions.push(['vertex', slot, ref(buffer), offset, size]) }
     setIndexBuffer(buffer, format, offset = 0, size) { this.actions.push(['index', ref(buffer), format, offset, size]) }
     setViewport(...args) { this.actions.push(['viewport', ...args]) }
@@ -156,9 +156,13 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
       return bundle
     }
   }
-  const texture = t => ({ ...t, texture: ref(t.texture) })
+  // Dictionaries and sequences are consumed when a command is recorded.
+  // Renderers reuse the same origin and extent for a whole grid of copies.
+  const snapshot = value => value == null ? undefined :
+    typeof value[Symbol.iterator] === 'function' ? Array.from(value) : { ...value }
+  const texture = t => ({ ...t, texture: ref(t.texture), origin: snapshot(t.origin) })
   const buffer = b => ({ ...b, buffer: ref(b.buffer) })
-  const attachment = a => !a ? null : ({ ...a, view: ref(a.view),
+  const attachment = a => !a ? null : ({ ...a, view: ref(a.view), clearValue: snapshot(a.clearValue),
     resolveTarget: a.resolveTarget ? ref(a.resolveTarget) : undefined })
   class GPUCommandBuffer {
     constructor(actions) { this.actions = actions }
@@ -172,9 +176,9 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
     copyBufferToBuffer(src, off, dst, to, n) {
       this.actions.push(['copyBufferToBuffer', ref(src), off, ref(dst), to, n])
     }
-    copyBufferToTexture(src, dst, size) { this.actions.push(['copyBufferToTexture', buffer(src), texture(dst), size]) }
-    copyTextureToBuffer(src, dst, size) { this.actions.push(['copyTextureToBuffer', texture(src), buffer(dst), size]) }
-    copyTextureToTexture(src, dst, size) { this.actions.push(['copyTextureToTexture', texture(src), texture(dst), size]) }
+    copyBufferToTexture(src, dst, size) { this.actions.push(['copyBufferToTexture', buffer(src), texture(dst), snapshot(size)]) }
+    copyTextureToBuffer(src, dst, size) { this.actions.push(['copyTextureToBuffer', texture(src), buffer(dst), snapshot(size)]) }
+    copyTextureToTexture(src, dst, size) { this.actions.push(['copyTextureToTexture', texture(src), texture(dst), snapshot(size)]) }
     beginComputePass(desc = {}) {
       const pass = new GPUComputePassEncoder([])
       this.actions.push(['compute', { label: desc.label, timestampWrites: timestamps(desc.timestampWrites) }, pass.actions])
@@ -292,19 +296,7 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
     submit(commands) {
       const device = ref(this)
       const work = Array.from(commands, command => command.actions)
-      const jobs = [], skipped = []
-      for (const [context, target] of active) {
-        if (target.device !== device) continue
-        active.delete(context)
-        if (context.pending) { skipped.push(target); continue }
-        const job = context.stage(target)
-        work.push(job.actions)
-        jobs.push(job)
-      }
       submit('submit', device, 0, work)
-      for (const job of jobs) job.present()
-      // Skipping a readback still leaves the texture in the submitted render pass.
-      for (const target of skipped) target.destroy()
     },
   })
   class GPUCanvasContext {
@@ -316,41 +308,56 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
       this.config = { ...config }
     }
     getConfiguration() { return this.config ? { ...this.config } : null }
-    unconfigure() { active.get(this)?.destroy(); active.delete(this); this.config = undefined }
+    unconfigure() {
+      this.current?.destroy()
+      this.waiting?.destroy()
+      this.config = this.current = this.waiting = undefined
+    }
     getCurrentTexture() {
       if (!this.config) throw Error('WebGPU canvas is not configured')
-      if (!active.has(this)) {
+      if (!this.current) {
         const { device, format, usage = GPUTextureUsage.RENDER_ATTACHMENT } = this.config
-        active.set(this, device.createTexture({ format, usage: usage | GPUTextureUsage.COPY_SRC,
-          size: [this.canvas.width, this.canvas.height] }))
+        const texture = device.createTexture({ format, usage: usage | GPUTextureUsage.COPY_SRC,
+          size: [this.canvas.width, this.canvas.height] })
+        this.current = texture
+        // A page may submit several passes, even to other surfaces, before it
+        // finishes the frame. The texture belongs to the turn, not a submit.
+        setTimeout(() => {
+          if (this.current !== texture) return
+          this.current = undefined
+          this.waiting?.destroy()
+          this.waiting = texture
+          if (!this.pending) this.present()
+        }, 0)
       }
-      return active.get(this)
+      return this.current
     }
-    stage(target) {
-      const config = this.config, device = config.device
-      const { width, height } = target, row = width * 4, pitch = Math.ceil(row / 256) * 256
-      const staging = device.createBuffer({ size: pitch * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-      staging.readbackFormat = target.format
-      const encoder = device.createCommandEncoder()
-      encoder.copyTextureToBuffer({ texture: target }, { buffer: staging, bytesPerRow: pitch }, [width, height])
+    async present() {
+      const target = this.waiting, config = this.config
+      this.waiting = undefined
       this.pending = true
-      return {
-        actions: encoder.finish().actions,
-        present: async () => {
-          try {
-            await staging.mapAsync(GPUMapMode.READ)
-            if (this.config !== config) return
-            const data = new Uint8ClampedArray(staging.getMappedRange())
-            const output = this.surface.createImageData(width, height)
-            for (let y = 0; y < height; y++) output.data.set(data.subarray(y * pitch, y * pitch + row), y * row)
-            this.surface.putImageData(output, 0, 0)
-          } finally {
-            staging.unmap()
-            staging.destroy()
-            target.destroy()
-            this.pending = false
-          }
-        },
+      let staging
+      try {
+        const { width, height } = target, row = width * 4, pitch = Math.ceil(row / 256) * 256
+        staging = config.device.createBuffer({ size: pitch * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+        staging.readbackFormat = target.format
+        staging.alphaMode = config.alphaMode ?? 'opaque'
+        const encoder = config.device.createCommandEncoder()
+        encoder.copyTextureToBuffer({ texture: target }, { buffer: staging, bytesPerRow: pitch }, [width, height])
+        submit('submit', target.device, 0, [encoder.finish().actions])
+        await staging.mapAsync(GPUMapMode.READ)
+        if (this.config !== config) return
+        const data = new Uint8ClampedArray(staging.getMappedRange())
+        const output = this.surface.createImageData(width, height)
+        if (pitch === row) output.data.set(data)
+        else for (let y = 0; y < height; y++) output.data.set(data.subarray(y * pitch, y * pitch + row), y * row)
+        this.surface.putImageData(output, 0, 0)
+      } finally {
+        staging?.unmap()
+        staging?.destroy()
+        target.destroy()
+        this.pending = false
+        if (this.waiting) this.present()
       }
     }
   }
