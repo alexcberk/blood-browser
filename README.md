@@ -1,6 +1,6 @@
 # Blood Browser for BerkOS
 
-[Open Blood Browser](https://alexcberk.com/browser) · [Try Up](https://alexcberk.com/browser/up) · [Play Unwrapped](https://alexcberk.com/browser/unwrapped) · [BerkOS source](https://github.com/alexcberk/berkos-source)
+[Open Blood Browser](https://alexcberk.com/browser) · [Try Up](https://alexcberk.com/browser/up) · [Play Unwrapped](https://alexcberk.com/browser/unwrapped) · [BerkOS source](https://github.com/alexcberk/berkos)
 
 This fork runs [Context.dev’s Blood Browser](https://github.com/context-dot-dev/blood-browser)
 inside the [BerkOS desktop](https://alexcberk.com/). Type a public URL in
@@ -18,7 +18,7 @@ the pixels in a WebAssembly worker.
 
 Live games require WebGPU, WebTransport and WebAssembly JSPI in workers.
 A game link opens a fresh session. For the differences between the ports,
-see [the integration notes](https://github.com/alexcberk/berkos-source/blob/main/docs/checkpoints/games.md).
+see [the integration notes](https://github.com/alexcberk/berkos/blob/main/docs/checkpoints/games.md).
 The command-line installation instructions below are for the upstream browser.
 
 ---
