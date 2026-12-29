@@ -36,6 +36,12 @@ no HTML parser, so the event loop dispatches completed imports directly
 in the worker's realm. Entry points, imported scripts and redirects keep
 their worker origin, credential settings and script policies.
 
+The HTML module loader resolves relative import-map keys against the
+document and relative specifiers against the referring module. This lets
+an absolute entry point to a single shared blob even when a dependency
+imports the same file by a relative path. Bare package names keep their
+original spelling.
+
 Structured messages use the owning document and the object's cell index
 as a pair. A sender can transfer a same-origin frame's MessagePort even
 when the payload contains an object from that frame. The sender validates

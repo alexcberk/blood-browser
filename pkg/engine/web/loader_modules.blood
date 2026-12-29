@@ -9,14 +9,16 @@ priv fn import_map(mut h: Host, text: str) {
     if imports is .Object { keys, values } {
         for i in 0..keys.len() {
             if i >= 4096 { break }
-            let name = keys.get(i)
-            if name.is_empty() || h.view.scripts.imports.contains(name) { continue }
+            let key = keys.get(i)
+            if key.is_empty() { continue }
+            let name = if url_like(key) { h.resolve(key) ?? key.clone() } else { key.clone() }
+            if h.view.scripts.imports.contains(name) { continue }
             let raw = values.get(i).as_str() ?? ""
             let address = ""
             if url_like(raw) && h.resolve(raw) is .Some(u) {
                 if !name.ends_with("/") || u.ends_with("/") { address = u.clone() }
             }
-            h.view.scripts.imports.insert(name.clone(), move address)
+            h.view.scripts.imports.insert(move name, move address)
         }
     }
 }
@@ -25,7 +27,14 @@ priv fn url_like(s: str) -> bool {
     s.starts_with("/") || s.starts_with("./") || s.starts_with("../") || (try std.url.parse(s)).is_ok()
 }
 
-priv fn mapped_url(entries: Map<str, str>, name: str, from: str) -> Option<str> {
+priv fn mapped_url(entries: Map<str, str>, specifier: str, from: str) -> Option<str> {
+    // A relative import matches an absolute map key after resolution against
+    // its own module. Bare names keep their spelling and require a mapping.
+    let address = url_like(specifier)
+    let name = if address {
+        let .Ok(u) = try std.url.resolve(from, specifier) else { return .None }
+        u.text.clone()
+    } else { base.own(specifier) }
     let prefix = ""
     if entries.contains(name) { prefix = base.own(name) }
     else {
@@ -41,9 +50,7 @@ priv fn mapped_url(entries: Map<str, str>, name: str, from: str) -> Option<str> 
         if !u.text.starts_with(url) { return .None }
         return .Some(u.text.clone())
     }
-    if !url_like(name) { return .None }
-    let .Ok(u) = try std.url.resolve(from, name) else { return .None }
-    .Some(u.text.clone())
+    if address { .Some(move name) } else { .None }
 }
 
 priv fn module_imports(mut h: Host, ix: u32) {
