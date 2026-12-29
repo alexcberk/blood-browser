@@ -1,8 +1,8 @@
 # Blood Browser for BerkOS
 
-Open [Browser](https://two.alexcberk.com/#browser) and type a public web
-address. [Up](https://two.alexcberk.com/#browser/up) and
-[PianoTuner](https://two.alexcberk.com/#browser/piano) are bookmarks that
+Open [Browser](https://alexcberk.com/browser) and type a public web
+address. [Up](https://alexcberk.com/browser/up) and
+[PianoTuner](https://alexcberk.com/browser/piano) are bookmarks that
 go through the same loader as a typed URL.
 
 ## Build and run
@@ -21,7 +21,7 @@ From the fork root, run
 export BLOOD_CC="$WASI_SDK_PATH/bin/clang"
 export BLOOD_WASM_LD="$WASI_SDK_PATH/bin/wasm-ld"
 timeout -k 5 500 ports/berkos/build </dev/null
-timeout -k 2 50 node ports/berkos/render.mjs https://two.alexcberk.com/guest/sources.html </dev/null
+timeout -k 2 50 node ports/berkos/render.mjs https://alexcberk.com/guest/sources.html </dev/null
 ```
 
 The [command-line host](render.mjs) accepts a URL and prints the status,
@@ -102,6 +102,6 @@ This target uses the [upstream engine](../../pkg/engine/), the
 the upstream [LabWeb font](../../tests/corpus/Lato-OFL.txt). See the
 [MIT license](../../LICENSE), [third-party notices](../../THIRD-PARTY.md),
 [Unicode license](../../UNICODE-LICENSE.txt) and the
-[distribution credits and source links](https://two.alexcberk.com/guest/sources.html).
+[distribution credits and source links](https://alexcberk.com/guest/sources.html).
 [The vendored ipaddr.js 2.5.0 source](transport/ipaddr.cjs) carries its
 [MIT notice](transport/ipaddr.LICENSE).

@@ -1,19 +1,25 @@
 # Blood Browser for BerkOS
 
-[Open the desktop](https://two.alexcberk.com/#browser/up) · [Build the engine](ports/berkos/) · [Upstream v0.1.12](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12)
+[Open Blood Browser](https://alexcberk.com/browser) · [Try Up](https://alexcberk.com/browser/up) · [Play Unwrapped](https://alexcberk.com/browser/unwrapped) · [BerkOS source](https://github.com/alexcberk/berkos-source)
 
-Select **Blood** in the browser window to run Up inside the desktop.
-Blood Browser parses the document, executes its JavaScript and paints
-the page into a canvas. The same page stays alive between keystrokes.
+This fork runs [Context.dev’s Blood Browser](https://github.com/context-dot-dev/blood-browser)
+inside the [BerkOS desktop](https://alexcberk.com/). Type a public URL in
+Browser or run `open https://example.com` in [Terminal](https://alexcberk.com/terminal).
+Blood parses the page, executes JavaScript, handles input and paints
+the pixels in a WebAssembly worker.
 
-This fork adds a [freestanding WebAssembly target](ports/berkos/) to
-Context.dev’s browser. It imports one display function. The host supplies
-a document, a font and input events. The engine needs no Linux guest
-or native browser service.
+| Branch | What runs there |
+| --- | --- |
+| [berkos](ports/berkos/) | The general page engine, including [PianoTuner](https://alexcberk.com/browser/piano) and the [local game editions](https://alexcberk.com/browser/unwrapped/local). |
+| [live-spawn](https://github.com/alexcberk/blood-browser/tree/live-spawn/experiments/port) | The live Spawn engine with WebGPU, secure WebSockets and WebTransport. Try [Berk Tanks](https://alexcberk.com/browser/tanks) or [Saber Budokai](https://alexcberk.com/browser/saber). |
+| [main](https://github.com/alexcberk/blood-browser/tree/main) | Upstream development history. Both BerkOS targets use [v0.1.12](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12) as their release base. |
 
-The [live-spawn branch](https://github.com/alexcberk/blood-browser/tree/live-spawn)
-contains separate WebGPU and network experiments. The CLI instructions
-below belong to the upstream browser.
+[Build the page engine](ports/berkos/#build-and-run) · [Build the live engine](https://github.com/alexcberk/blood-browser/blob/live-spawn/experiments/port/README.md#building) · [Credits](https://alexcberk.com/guest/sources.html)
+
+Live games require WebGPU, WebTransport and WebAssembly JSPI in workers.
+A game link opens a fresh session. For the differences between the ports,
+see [the integration notes](https://github.com/alexcberk/berkos-source/blob/main/docs/checkpoints/games.md).
+The command-line installation instructions below are for the upstream browser.
 
 ---
 
