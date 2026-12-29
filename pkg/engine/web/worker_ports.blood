@@ -65,6 +65,31 @@ priv fn move_endpoint(mut rt: js.Runtime, r: Ref, doc: u32) -> u32 {
     id
 }
 
+/// Validate a same-origin endpoint where its MessagePort lives. A proxy's
+/// handle is meaningful only in the sender's heap, never in the peer's.
+priv fn available_port(mut rt: js.Runtime, v: js.Value) -> Option<u64> {
+    let visit = far_open(mut rt,v)
+    let item = if visit is .Some(h) { h.value } else { v }
+    let r = unwrap(rt,item)
+    let key: Option<u64> = .None
+    if r.cls == CLS_MESSAGE_PORT {
+        let p: view MessagePort = rt.host.slots.message_port.at[r.ix]
+        if !p.closed && p.worker == NO_SLOT { key = .Some(peer_key(rt.host.at,item.ix())) }
+    }
+    if visit is .Some(h) { far_close(mut rt,h) }
+    key
+}
+
+priv fn transfer_port(mut rt: js.Runtime, v: js.Value, doc: u32) -> u32 fails { js.Throw } {
+    let visit = far_open(mut rt,v)
+    let item = if visit is .Some(h) { h.value } else { v }
+    let r = unwrap(rt,item)
+    let id = if r.cls == CLS_MESSAGE_PORT { move_endpoint(mut rt,r,doc) } else { NO_SLOT }
+    if visit is .Some(h) { far_close(mut rt,h) }
+    if id == NO_SLOT { fail clone_error(mut rt) }
+    id
+}
+
 priv fn worker_graph(mut rt: js.Runtime, doc: u32, value: js.Value, transfer: Vec<js.Value>) -> WireGraph fails { js.Throw } {
     let graph = prepare_graph(mut rt,value,transfer)?
     commit_graph(mut rt,doc,transfer,mut graph)?
@@ -81,14 +106,13 @@ priv fn prepare_graph(mut rt: js.Runtime, value: js.Value, transfer: [js.Value])
         if !ids.insert(v.ix()) { fail clone_error(mut rt) }
         if v.is_object() && graph.transfers.contains(v.ix()) { continue }
         let r = unwrap(rt,v)
-        if r.cls == CLS_MESSAGE_PORT {
-            let p: view MessagePort = rt.host.slots.message_port.at[r.ix]
-            if p.closed || p.worker != NO_SLOT { fail clone_error(mut rt) }
+        if available_port(mut rt,v) is .Some(key) {
+            if graph.ports.contains(key) { fail clone_error(mut rt) }
             let index = graph.ports.len().to_u32()
-            graph.ports.insert(v.ix(), index)
+            graph.ports.insert(key, index)
         } else if r.cls == CLS_IMAGE_BITMAP || r.cls == CLS_OFFSCREEN_CANVAS {
             transferable_media(mut rt,r)?
-            let _ = graph.canvases.insert(v.ix())
+            let _ = graph.canvases.insert(peer_key(rt.host.at,v.ix()))
         } else if !local_or_far_buffer(mut rt,v,false)? {
             fail clone_error(mut rt)
         }
@@ -98,9 +122,9 @@ priv fn prepare_graph(mut rt: js.Runtime, value: js.Value, transfer: [js.Value])
     for v in transfer {
         if v.is_object() && graph.transfers.contains(v.ix()) { continue }
         let r = unwrap(rt,v)
-        if r.cls == CLS_MESSAGE_PORT {
-            if rt.host.slots.message_port.at[r.ix].closed { fail clone_error(mut rt) }
-        } else if graph.canvases.contains(v.ix()) {
+        if available_port(mut rt,v) is .Some(key) {
+            if !graph.ports.contains(key) { fail clone_error(mut rt) }
+        } else if graph.canvases.contains(peer_key(rt.host.at,v.ix())) {
             transferable_media(mut rt,r)?
         } else if !local_or_far_buffer(mut rt,v,false)? { fail clone_error(mut rt) }
     }
@@ -113,8 +137,9 @@ priv fn commit_graph(mut rt: js.Runtime, doc: u32, transfer: [js.Value], mut gra
     for v in transfer {
         if v.is_object() && graph.transfers.contains(v.ix()) { continue }
         let r = unwrap(rt,v)
-        if r.cls == CLS_MESSAGE_PORT { graph.routes.push(move_endpoint(mut rt,r,doc)) }
-        else if graph.canvases.contains(v.ix()) { move_media(mut rt,mut graph,r,v.ix()) }
+        let key = if far_object(rt,v) is .Some(peer) { peer_key(peer.doc,peer.ix) } else { peer_key(rt.host.at,v.ix()) }
+        if graph.ports.contains(key) { graph.routes.push(transfer_port(mut rt,v,doc)?) }
+        else if graph.canvases.contains(peer_key(rt.host.at,v.ix())) { move_media(mut rt,mut graph,r,v.ix()) }
         else { let _ = local_or_far_buffer(mut rt,v,true)? }
     }
     graph.canvases = Set.new()

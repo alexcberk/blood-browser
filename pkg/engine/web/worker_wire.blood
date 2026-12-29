@@ -25,13 +25,13 @@ priv struct WireGraph {
     key_target: u32 = NO_SLOT
     keys: Vec<CryptoKey> = []
     media: Vec<WireMedia> = []
-    canvases: Set<u32> = Set.new()
+    canvases: Set<u64> = Set.new()
     geometry: Vec<WireGeometry> = []
     transfers: Map<u32, StreamTicket> = Map.new()
     nodes: Vec<WireNode> = []
-    ports: Map<u32, u32> = Map.new()
+    ports: Map<u64, u32> = Map.new()
     routes: Vec<u32> = []
-    seen: Map<u32, u32> = Map.new()
+    seen: Map<u64, u32> = Map.new()
     bytes: u64 = 0
     /// Holds what only the sender's own agent cluster may read.
     close: bool = false
@@ -39,13 +39,12 @@ priv struct WireGraph {
 
 priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth: u32) -> u32 fails { js.Throw } {
     if depth > 128 || graph.nodes.len() >= 65536 || graph.bytes > 16777216 { fail clone_error(mut rt) }
-    if v.is_object() && graph.seen.lookup(v.ix()) is .Some(i) { return i }
+    let identity = peer_key(rt.host.at,v.ix())
+    if v.is_object() && graph.seen.lookup(identity) is .Some(i) { return i }
     if far_object(rt, v) is .Some(r) {
-        // Encode an object where it lives. What this heap has seen already means nothing there.
-        // In this function on purpose: helpers calling each other in a ring here take the checker minutes.
-        let seen = std.mem.replace(mut graph.seen, Map.new())
+        // A port can appear inside an object created in a different frame.
+        // Identity includes its owner, so cycles and aliases survive the visit.
         let transfers = std.mem.replace(mut graph.transfers, Map.new())
-        let ports = std.mem.replace(mut graph.ports, Map.new())
         let back = peer_enter(mut rt, r.doc)?
         let there = try peer_proxy(mut rt, r)
         let made = 0u32
@@ -55,11 +54,9 @@ priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth
             if inner is .Ok(i) { made = i } else { failed = true }
         }
         peer_leave(mut rt, back)
-        graph.seen = move seen
         graph.transfers = move transfers
-        graph.ports = move ports
         if failed { fail clone_error(mut rt) }
-        graph.seen.insert(v.ix(), made)
+        graph.seen.insert(identity, made)
         return made
     }
     let i = graph.nodes.len().to_u32()
@@ -67,11 +64,11 @@ priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth
     let c = rt.class_of(v)
     let node = WireNode { kind: c }
     if v.is_object() && graph.transfers.contains(v.ix()) {
-        graph.seen.insert(v.ix(),i)
+        graph.seen.insert(identity,i)
         node.kind = 3
         node.tag = v.ix()
     } else if js.wasm.module_copy(rt, v) is .Some(m) {
-        graph.seen.insert(v.ix(), i)
+        graph.seen.insert(identity, i)
         graph.close = true
         node.kind = 4
         node.module.push(m.clone())
@@ -91,7 +88,7 @@ priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth
     } else if v.is_number() || v.is_bool() || v.is_nullish() { node.scalar = v }
     else if !v.is_object() { fail clone_error(mut rt) }
     else {
-        graph.seen.insert(v.ix(), i)
+        graph.seen.insert(identity, i)
         match c {
             js.CLASS_ARRAY | js.CLASS_OBJECT => {
                 if c == js.CLASS_ARRAY { node.length = rt.array_len(v.ix()) }
@@ -165,7 +162,7 @@ priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth
                 node.kind = js.CLASS_HOST
                 node.tag = r.cls.to_u32()
                 if r.cls == CLS_MESSAGE_PORT {
-                    let .Some(index) = graph.ports.lookup(v.ix()) else { fail clone_error(mut rt) }
+                    let .Some(index) = graph.ports.lookup(identity) else { fail clone_error(mut rt) }
                     node.length = index
                 } else if r.cls == CLS_CRYPTO_KEY {
                     if graph.key_target >= rt.host.documents() || rt.host.view.gone ||
@@ -212,7 +209,8 @@ priv fn far_object(rt: js.Runtime, v: js.Value) -> Option<PeerRef> {
     if rt.class_of(v) != js.CLASS_PROXY { return .None }
     let i = rt.host.html_api.bridge.wrappers.lookup(peer_key(rt.host.at, v.ix())) ?? return .None
     let r = rt.host.html_api.bridge.refs[i]
-    if r.ix == 0 || r.ix == FAR_LOCATION || r.callable { .None } else { .Some(r) }
+    if r.ix == 0 || r.ix == FAR_LOCATION || r.callable || r.doc >= rt.host.documents() || !frame_access(rt.host, rt.host.at, r.doc) { return .None }
+    .Some(r)
 }
 
 /// Whether `v` is an ArrayBuffer to transfer: this heap's own, or one a same-origin frame made, which this

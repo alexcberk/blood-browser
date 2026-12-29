@@ -39,11 +39,11 @@ priv fn pack_media(mut rt:js.Runtime, mut graph:WireGraph, r:Ref, ix:u32, depth:
             transferable_media(mut rt,r)?
             graph.bytes += rt.host.slots.image_bitmap.at[r.ix].bm.px.len()
             if graph.bytes > 16777216 { fail clone_error(mut rt) }
-            if graph.canvases.contains(ix) { .Bitmap(ImageBitmap {}) }
+            if graph.canvases.contains(peer_key(rt.host.at,ix)) { .Bitmap(ImageBitmap {}) }
             else { .Bitmap(rt.host.slots.image_bitmap.at[r.ix].clone()) }
         }
         CLS_OFFSCREEN_CANVAS => {
-            if !graph.canvases.contains(ix) { fail clone_error(mut rt) }
+            if !graph.canvases.contains(peer_key(rt.host.at,ix)) { fail clone_error(mut rt) }
             .Surface { w:0, h:0, placeholder:.None }
         }
         _ => fail clone_error(mut rt)
@@ -63,7 +63,7 @@ priv fn move_media(mut rt:js.Runtime, mut graph:WireGraph, r:Ref, ix:u32) {
         let c = std.mem.replace(mut rt.host.slots.offscreen_canvas.at[r.ix],OffscreenCanvas { detached:true })
         .Surface { w:c.w, h:c.h, placeholder:c.placeholder }
     }
-    if graph.seen.lookup(ix) is .Some(i) {
+    if graph.seen.lookup(peer_key(rt.host.at,ix)) is .Some(i) {
         let id = graph.nodes[i].length
         graph.media[id] = move item
     }
