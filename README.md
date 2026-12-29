@@ -1,22 +1,20 @@
-# Blood Browser · Spawn experiments
+# Blood Browser for BerkOS · Live Spawn
 
-This branch contains the experimental display and networking work for
-[BerkOS](https://two.alexcberk.com/), based on [Blood Browser v0.1.10](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.10).
-For the engine running on the public desktop, see the
-[berkos branch](https://github.com/alexcberk/blood-browser/tree/berkos).
+[Unwrapped](https://alexcberk.com/browser/unwrapped) · [Berk Tanks](https://alexcberk.com/browser/tanks) · [Saber Budokai](https://alexcberk.com/browser/saber) · [BerkOS source](https://github.com/alexcberk/berkos-source)
 
-- [Display command](pkg/app/display.blood) and [web engine](pkg/engine/web/)
-  implement frame delivery, worker messaging and graphics integration.
-- [Live display](experiments/live/) contains the Linux guest adapter,
-  restricted loopback relay and WebGPU bridge.
-- [Direct port](experiments/port/) explores a freestanding Wasm worker
-  with JSPI and a host transport. [Local fixtures](experiments/spawn/)
-  cover native graphics and offline play.
+This is the [Blood Browser v0.1.12](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12)
+port that runs live Spawn games on [alexcberk.com](https://alexcberk.com/).
+The game loads from its original HTTPS address in a dedicated WebAssembly
+worker. Blood runs the site's JavaScript and workers, handles TLS and
+WebSockets, and paints the page. The host supplies GPU and transport devices.
 
-These are development sources. Some launchers need external guest images,
-host adapters or local game files. This branch does not ship those assets
-or provide a hosted relay. End-to-end live gameplay remains experimental.
-The installation instructions below describe upstream releases.
+- [Build the live engine](experiments/port/#building) and inspect its [Blood entry point](experiments/port/main.blood).
+- Follow the [WebGPU bridge](experiments/live/device.mjs), [restricted relay](experiments/live/relay.mjs) and [browser integration](https://github.com/alexcberk/berkos-source/blob/main/docs/checkpoints/games.md).
+- For everyday web pages and the local games, see the [berkos branch](https://github.com/alexcberk/blood-browser/tree/berkos/ports/berkos). The older [Linux adapter](experiments/live/) is kept for development.
+
+Live play needs WebGPU, WebTransport and WebAssembly JSPI in workers.
+Sessions start fresh and audio is unavailable. The installation
+instructions below describe the upstream command-line browser.
 
 ---
 

@@ -1,7 +1,7 @@
 import { createPort, DisplayError } from './engine.mjs'
 import { spawnNet, spawnTrust } from './net.js'
 import { wispBackend, policyBackend } from './transport.mjs'
-import { RELAY_PATH } from './hosts.js'
+import { RELAY_PATH, RELAY_PROTOCOL } from './hosts.js'
 
 const utf8 = new TextEncoder()
 
@@ -81,6 +81,14 @@ export function frameSession(start, viewport, frameLimit) {
   }
 }
 
+async function relayProtocols() {
+  const grant = await fetch(RELAY_PATH+'grant',{mode:'same-origin',credentials:'omit',redirect:'error',
+    cache:'no-store',headers:{'X-Spawn-Relay-Grant':'2'},signal:AbortSignal.timeout(6500)})
+  const ticket = grant.headers.get('X-Spawn-Relay-Ticket')
+  if (grant.status !== 204 || !/^[0-9a-f]{64}$/.test(ticket)) throw Error('Live connection unavailable.')
+  return [RELAY_PROTOCOL,'grant.'+ticket]
+}
+
 export async function spawnPage(url,viewport,frameLimit,asset) {
   if (!navigator.gpu || !WebAssembly.Suspending || !WebAssembly.promising || !globalThis.WebTransport)
     throw Error('Live Spawn needs WebGPU, WebTransport and WebAssembly JSPI. Try a desktop browser with those features.')
@@ -88,13 +96,9 @@ export async function spawnPage(url,viewport,frameLimit,asset) {
     WebAssembly.compileStreaming(asset('spawn.wasm')),
     asset('web.ttf').then(r=>r.arrayBuffer()).then(b=>new Uint8Array(b)),
   ])
-  if (location.protocol==='https:') {
-    const grant=await fetch(RELAY_PATH+'grant',{credentials:'same-origin',redirect:'error',
-      cache:'no-store',headers:{'X-Spawn-Relay-Grant':'1'},signal:AbortSignal.timeout(8000)})
-    if (!grant.ok) throw Error('Could not start the live game connection.')
-  }
   const trust=await spawnTrust()
-  const net=spawnNet(wispBackend,{policyBackend})
+  const protocols=location.protocol==='https:' ? relayProtocols : undefined
+  const net=spawnNet(wispBackend,{policyBackend,protocols})
   try {
     return frameSession(frame=>createPort({module,net,gpu:navigator.gpu,url,font,...trust,
       width:viewport.width,height:viewport.height,frame,status:()=>{}}),viewport,frameLimit)

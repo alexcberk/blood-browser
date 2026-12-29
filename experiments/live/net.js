@@ -5,11 +5,11 @@ import { spawnHost, RELAY_PATH, CA_PATH, DNS_PATH } from './hosts.js'
 const relayUrl = (origin) => origin.replace(/^http/, 'ws') + RELAY_PATH
 
 /** The policy and Wisp backends are the network modules of the unkernel SDK. */
-export function spawnNet(wispBackend, { policyBackend, origin = location.origin, headers, log } = {}) {
+export function spawnNet(wispBackend, { policyBackend, origin = location.origin, headers, log, protocols } = {}) {
   // Wisp normally assigns 198.18/15 aliases. Blood rightly treats those
   // addresses as private. Give it genuine public DNS answers instead.
   const answers = new Map()
-  const wisp = wispBackend(relayUrl(origin), { headers, log })
+  const wisp = wispBackend(relayUrl(origin), { headers, log, protocols })
   // Several virtual hosts can share an address. Connect by the verified TLS
   // name, checking the guest's selected address before forwarding any bytes.
   const gated = policyBackend(wisp, ({ host, transport, protocol, port, name }) =>

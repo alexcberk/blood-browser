@@ -1,7 +1,7 @@
 # Blood Browser in a WebAssembly worker
 
-This is the live page engine used for Spawn in BerkOS. It builds the
-v0.1.10 fork with Blood 0.0.21. The browser runs in the visitor’s worker,
+This is the live page engine used for [Spawn in BerkOS](https://alexcberk.com/browser/unwrapped).
+It builds the v0.1.12 fork with Blood 0.0.21. The browser runs in the visitor’s worker,
 without a Linux guest. A URL goes to `web.Page` in [main.blood](main.blood).
 Blood runs the page’s JavaScript, handles its frames and workers, composes
 the page, and returns pixels to the caller. No Spawn game code, game assets
@@ -56,8 +56,10 @@ allowance. A receiving heap accounts for new bytes when it becomes active.
 
 BerkOS stages [session.mjs](session.mjs), [engine.mjs](engine.mjs) and
 [streams.mjs](streams.mjs) alongside the display and network adapters
-in [live](../live). Its asset builder supplies `transport.mjs` from the
-Wisp and policy modules of unkernel 8c60aa6. It also copies the browser’s
+in [live](../live). The [asset builder](https://github.com/alexcberk/berkos-source/blob/main/tools/browser/live-assets.mjs)
+supplies `transport.mjs` from the Wisp and policy modules of unkernel
+8c60aa6. It adds a protocol callback to Wisp before opening each socket,
+including reconnects. It also copies the browser’s
 font and serves the Wasm image as `application/wasm`.
 
 Use a secure browser context with WebAssembly JSPI, WebGPU and
@@ -84,8 +86,13 @@ and texture storage. This is an accounting limit. It excludes driver
 overhead and shader compilation.
 
 The production relay expects exact HTTPS origins, a trusted loopback
-ingress and an overwritten client-address header. It issues short-lived
-origin-bound grants and limits the number, duration and volume of sessions.
+ingress and an overwritten client-address header. The worker requests
+a single-use ticket from the same origin before each upgrade. It offers
+the ticket alongside `berkos.wisp.v1` in the WebSocket handshake. The
+relay selects only the protocol name. The ticket expires after 15 seconds
+and never enters the URL. Mobile HTTPS and WebSocket connections can
+arrive from different network addresses. The relay enforces the origin
+on both requests and limits the number, duration and volume of sessions.
 Keep this configuration separate from the loopback-only development mode.
 
 For the earlier Linux display prototype, see [live/README.md](../live/README.md).

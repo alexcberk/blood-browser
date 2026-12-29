@@ -4,7 +4,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP, isIPv4 } from 'node:net'
 import { performance } from 'node:perf_hooks'
 import { rootCertificates } from 'node:tls'
-import { spawnHost, isPublicIPv4, RELAY_PATH, CA_PATH, DNS_PATH } from './hosts.js'
+import { spawnHost, isPublicIPv4, RELAY_PATH, RELAY_PROTOCOL, CA_PATH, DNS_PATH } from './hosts.js'
 
 const MAX_MESSAGE = 128 * 1024, HIGH = 1 << 20, MAX_BUFFER = 16 << 20
 const CREDIT = 128, MAX_STREAMS = 64, MAX_SESSIONS = 4
@@ -14,6 +14,7 @@ const isLoopback = (ip = '') => /^(::ffff:)?127\./.test(ip) || ip === '::1'
 export const GRANT_PATH = RELAY_PATH + 'grant'
 const GRANT_COOKIE = '__Host-spawn-relay'
 const GRANT_MS = 60_000
+const TICKET_MS = 15_000
 const MiB = 1 << 20
 const productionLimits = Object.freeze({
   sessionIdleMs: 120_000,
@@ -56,6 +57,7 @@ function productionPolicy({ origin, ingressAddress, clientIpHeader, limits = {} 
     if (!Object.hasOwn(productionLimits, key) || !Number.isSafeInteger(value) ||
         value < 1 || value > 0x7fffffff) throw RangeError('Invalid relay limit: ' + key)
   const key = randomBytes(32)
+  const tickets = new Map()
   const signature = (origin, client, expires) =>
     createHmac('sha256', key).update(JSON.stringify([origin, client, expires])).digest()
   return {
@@ -74,11 +76,35 @@ function productionPolicy({ origin, ingressAddress, clientIpHeader, limits = {} 
         return [high >> 8, high & 255, low >> 8, low & 255].join('.')
       }
     },
+    // Mobile HTTPS and WebSocket requests can arrive from different addresses.
+    // Bind the worker's single-use ticket to its HTTPS origin instead.
+    ticket(req) {
+      const now = performance.now()
+      for (const [id, ticket] of tickets) {
+        if (ticket.expires > now) break
+        tickets.delete(id)
+      }
+      if (tickets.size >= 256) return
+      const id = randomBytes(32).toString('hex')
+      tickets.set(id, { origin: this.origin(req), expires: now + TICKET_MS })
+      return id
+    },
     issue(req, client) {
       const expires = Date.now() + GRANT_MS
       return `${GRANT_COOKIE}=${expires}.${signature(this.origin(req), client, expires).toString('hex')}; Max-Age=60; Path=/; Secure; HttpOnly; SameSite=Strict`
     },
     accepts(req, client) {
+      const protocols = req.headers['sec-websocket-protocol']
+      if (protocols !== undefined) {
+        const offered = protocols.split(',').map(s => s.trim())
+        if (offered.length !== 2 || offered[0] !== RELAY_PROTOCOL || !/^grant\.[0-9a-f]{64}$/.test(offered[1])) return false
+        const id = offered[1].slice(6)
+        const ticket = tickets.get(id)
+        if (!ticket || ticket.origin !== this.origin(req)) return false
+        tickets.delete(id)
+        return ticket.expires > performance.now()
+      }
+      // Already-open desktops from the previous release still use the cookie.
       const cookies = (req.headers.cookie ?? '').split(';').map(cookie => cookie.trim())
         .filter(cookie => cookie.startsWith(GRANT_COOKIE + '='))
       if (cookies.length !== 1) return false
@@ -189,7 +215,8 @@ export function attachSpawnRelay(server, { policyBackend, directBackend, origins
       return socket.destroy()
     }
     const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
-    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+    const protocol = policy && req.headers['sec-websocket-protocol'] ? 'Sec-WebSocket-Protocol: ' + RELAY_PROTOCOL + '\r\n' : ''
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' + protocol + 'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n')
     session(socket, head, net, client)
   }
 
@@ -388,11 +415,12 @@ export function attachSpawnRelay(server, { policyBackend, directBackend, origins
     handle(req, res) {
       const dns = req.url.startsWith(DNS_PATH)
       const grant = policy && req.url === GRANT_PATH
+      const ticket = grant && req.headers['x-spawn-relay-grant'] === '2'
       if (req.url !== CA_PATH && !dns && !grant) return false
       const { origin } = req.headers
       if (req.method !== 'GET' || !allowedRequest(req) || (policy
         ? ((origin !== undefined && origin !== policy.origin(req)) || req.headers['sec-fetch-site'] !== 'same-origin' ||
-          (grant && req.headers['x-spawn-relay-grant'] !== '1'))
+          (grant && !ticket && req.headers['x-spawn-relay-grant'] !== '1'))
         : (origin && !origins.includes(origin)))) {
         res.writeHead(403).end()
         return true
@@ -420,6 +448,13 @@ export function attachSpawnRelay(server, { policyBackend, directBackend, origins
         }
         res.once('finish', finish).once('close', finish)
         res.setTimeout(6500, () => res.destroy())
+      }
+      if (ticket) {
+        const id = policy.ticket(req)
+        if (!id) res.writeHead(429, { 'cache-control': 'no-store' }).end()
+        else res.writeHead(204, { 'cache-control': 'no-store', 'x-spawn-relay-ticket': id,
+          'cross-origin-resource-policy': 'same-origin' }).end()
+        return true
       }
       if (grant) {
         res.writeHead(204, { 'cache-control': 'no-store', 'set-cookie': policy.issue(req, client.id),

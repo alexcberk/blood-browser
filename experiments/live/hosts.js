@@ -6,6 +6,7 @@ export function spawnHost(host) {
      /^(?:any|\d{1,3})\.[a-z]{2}-[a-z]+-\d(?:-[a-z]{3}-\d[a-z])?\.(?:actors|hosts)\.hosts\.spawn\.world$/.test(host))
 }
 export const RELAY_PATH = '/spawn-relay/'
+export const RELAY_PROTOCOL = 'berkos.wisp.v1'
 export const CA_PATH = '/spawn-ca.pem'
 export const DNS_PATH = '/spawn-dns/'
 
