@@ -1,4 +1,4 @@
-import { createPort } from './engine.mjs'
+import { createPort, DisplayError } from './engine.mjs'
 import { spawnNet, spawnTrust } from './net.js'
 import { wispBackend, policyBackend } from './transport.mjs'
 import { RELAY_PATH } from './hosts.js'
@@ -49,7 +49,7 @@ export function frameSession(start, viewport, frameLimit) {
   port=start(frame)
   const first=wait()
   port.run().then(()=>fail(Error('The live session ended.')),
-    ()=>fail(Error('Blood could not finish the live page.')))
+    error=>fail(error instanceof DisplayError ? error : Error('Blood could not finish the live page.')))
   function dispatch(event) {
     const {type} = event
     if (type === 'resize') resize(event)

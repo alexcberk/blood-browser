@@ -1,0 +1,78 @@
+// A JS cell keeps its word index when another region is allocated. No
+// existing cell or list is relocated, even when a list spans regions.
+pub struct WordHeap {
+    priv blocks: Vec<Vec<u64>>
+    priv size: u64
+}
+
+priv fn initial_heap() -> WordHeap {
+    let first: Vec<u64> = Vec.with_capacity(REGION.to_u64())
+    first.push(KIND_LIST.to_u64() << 32)
+    first.push(0)
+    WordHeap { blocks: [move first], size: 2 }
+}
+
+@inline(always)
+priv fn block_index(at: u64) -> u64 { at / REGION.to_u64() }
+
+@inline(always)
+priv fn word_offset(at: u64) -> u64 { at % REGION.to_u64() }
+
+@inline(always)
+pub fn WordHeap.len(h: WordHeap) -> u64 { h.size }
+
+@inline(always)
+pub fn WordHeap.read(h: WordHeap, at: u64) -> u64 {
+    h.blocks[block_index(at)][word_offset(at)]
+}
+
+@inline(always)
+pub fn WordHeap.write(mut h: WordHeap, at: u64, value: u64) {
+    h.blocks[block_index(at)][word_offset(at)] = value
+}
+
+@inline(always)
+pub fn WordHeap.set_bits(mut h: WordHeap, at: u64, mask: u64) {
+    h.blocks[block_index(at)][word_offset(at)] |= mask
+}
+
+@inline(always)
+pub fn WordHeap.keep_bits(mut h: WordHeap, at: u64, mask: u64) {
+    h.blocks[block_index(at)][word_offset(at)] &= mask
+}
+
+pub fn WordHeap.copy_within(mut h: WordHeap, to: u64, from: u64, count: u64) {
+    if count == 0 || to == from { return }
+    if block_index(to) == block_index(from) && word_offset(std.num.max(to, from)) + count <= REGION.to_u64() {
+        h.blocks[block_index(to)].copy_within(word_offset(to), word_offset(from), count)
+        return
+    }
+    // When the destination overlaps on the right, copy the high end first.
+    for i in 0..count {
+        let offset = if to > from { count - 1 - i } else { i }
+        h.write(to + offset, h.read(from + offset))
+    }
+}
+
+const NO_WORDS: [u64; 256] = [0; 256]
+
+priv fn grow_words(mut rt: Runtime, n: u64) {
+    let left = n
+    while left != 0 {
+        let block = block_index(rt.heap.size)
+        let start = word_offset(rt.heap.size)
+        if start == 0 { rt.heap.blocks.push(Vec.with_capacity(REGION.to_u64())) }
+        let take = std.num.min(REGION.to_u64() - start, left)
+        // A cloned runtime can have a partially filled last region with
+        // only the used portion reserved.
+        rt.heap.blocks[block].reserve(take)
+        let i: u64 = 0
+        while i < take {
+            let count = std.num.min(256, take - i)
+            std.buf.copy_from_slice<u64>(mut rt.heap.blocks[block].items, start + i, NO_WORDS, 0, count)
+            i += count
+        }
+        rt.heap.size += take
+        left -= take
+    }
+}

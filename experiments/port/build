@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Build a freestanding display without modifying the pinned source trees.
+set -euo pipefail
+exec </dev/null
+export CI=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GH_PROMPT_DISABLED=1
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=''
+export GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
+export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=20'
+export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_JOBS=${BLOOD_JOBS:-5}
+unset BLOOD_DB
+out=${1:?Provide the path for spawn.wasm}
+[[ $out == /* ]] || out=$PWD/$out
+[[ -d $(dirname "$out") && ! -L $out && ! -d $out ]]
+port=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$port/../.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/blood-display.XXXXXXXX")
+trap 'timeout -k 2 34 rm -rf -- "$work"' EXIT
+timeout -k 2 8 blood --version | grep -E '^blood 0\.0\.21 '
+export WASM_LINKER=${WASM_LINKER:-$(command -v wasm-ld)}
+export BLOOD_WASM_LD=$port/web-ld
+rev=37743b769c9addf5c6ed0357caede6d6e8979992
+digest=2fc4eebb56b791863f6ab5007d7a7b2fa78a3f5c30d291ad7af9e81bd2e3487d
+mkdir "$work"/{language,browser}
+if [[ -n ${BLOOD_LANGUAGE_ARCHIVE:-} ]]; then
+  timeout -k 2 12 cp -- "$BLOOD_LANGUAGE_ARCHIVE" "$work/lang.tgz"
+else
+  curl -fsSL --connect-timeout 15 --max-time 90 --proto '=https' --proto-redir '=https' \
+    "https://codeload.github.com/anomalyco/blood/tar.gz/$rev" -o "$work/lang.tgz"
+fi
+echo "$digest  $work/lang.tgz" | timeout -k 2 10 shasum -a 256 -c -
+timeout -k 2 32 tar -xzf "$work/lang.tgz" --strip-components=1 -C "$work/language"
+(
+  cd "$work/language"
+  timeout -k 2 10 node "$port/prepare-clock.mjs"
+  unset BLOOD_CC BLOOD_WASM_LD BLOOD_STD_STORE
+  timeout -k 3 62 blood build --std-store "$work/std"
+)
+export BLOOD_STD_STORE=$work/std
+cd "$work/browser"
+timeout -k 2 20 cp -R "$root"/{bench,tests,pkg,workspace.blood,package.lock} .
+timeout -k 2 12 node "$port/prepare.mjs"
+timeout -k 3 68 blood pkg fetch
+cmp "$root/package.lock" package.lock
+timeout -k 5 1100 blood build berkweb.call --target wasm32-unknown-unknown --emit cdylib --opt s -o "$work/spawn.wasm"
+timeout -k 2 8 cp "$work/spawn.wasm" "$out"
+chmod 0644 "$out"
+if [[ -n ${2:-} ]]; then
+  [[ $2 == /* && -d $2 ]]
+  timeout -k 2 6 cp "$work/language"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$2/"
+fi
+timeout -k 2 10 shasum -a 256 "$out"

@@ -1,5 +1,8 @@
 # Live pages in the Blood display
 
+For the freestanding WebAssembly build used by BerkOS, see
+[the worker port](../port/README.md). This document covers the earlier Linux prototype.
+
 This experimental adapter starts an ARM64 Linux guest in a web worker. Inside the guest, the display command opens the selected HTTPS game as a top-level document. Blood runs the page scripts, dispatches input and renders the view. The outer website supplies the display, a restricted network connection and WebGPU commands through the worker's hardware device. There is no general remote evaluation command.
 
 ## Local setup

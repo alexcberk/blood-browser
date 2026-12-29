@@ -1,5 +1,6 @@
 // Prepare the pinned browser tree in a throwaway build directory.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs'
+import { prepareHeap } from './prepare-heap.mjs'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 const src = dirname(fileURLToPath(import.meta.url))
@@ -12,6 +13,17 @@ const change = (path,a,b) => {
   write(path,old.replace(a,()=>b))
 }
 if (resolve('.') === resolve(src,'../..')) throw Error('Use a disposable build directory.')
+let reads = 0, writes = 0
+for (const file of readdirSync('pkg/engine', {recursive:true})) {
+  if (!file.endsWith('.blood') || file.endsWith('_tests.blood')) continue
+  const path = 'pkg/engine/' + file
+  const before = read(path)
+  const heap = prepareHeap(file, before)
+  reads += heap.reads
+  writes += heap.writes
+  if (before !== heap.source) write(path, heap.source)
+}
+if (reads !== 202 || writes !== 88) throw Error('Review the JS heap access sites.')
 const net = 'pkg/net/'
 const port = 'pkg/berkweb/'
 mkdirSync(port,{recursive:true})

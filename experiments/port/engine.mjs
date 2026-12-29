@@ -6,6 +6,8 @@ import { spawnHost } from './hosts.js'
 import { transportDevice } from './webtransport-device.mjs'
 
 const utf8 = new TextEncoder(), decoder = new TextDecoder('utf-8',{fatal:true})
+// Only messages from this boundary may be shown to a visitor.
+export class DisplayError extends Error {}
 export function createPort({ module, net, gpu, url, font, ca, width, height, frame, status, diagnostics }) {
   const target = new URL(url)
   if (target.protocol !== 'https:' || target.port || target.username || target.password ||
@@ -122,8 +124,22 @@ export function createPort({ module, net, gpu, url, font, ca, width, height, fra
   return {
     async run() {
       status('Blood wasm32')
-      const result = await WebAssembly.promising(wasm.browser_run)(...args)
-      if (!closed) throw Error('Blood stopped at page operation '+result+'.')
+      try {
+        const result = await WebAssembly.promising(wasm.browser_run)(...args)
+        if (!closed) {
+          if (result === 10) throw new DisplayError('The live site took too long to respond. Try reloading it.')
+          if (result === 6) throw new DisplayError('Blood Browser could not connect to the live site.')
+          throw new DisplayError('Blood Browser stopped at page operation '+result+'.')
+        }
+      } catch (error) {
+        if (closed) return
+        if (!(error instanceof WebAssembly.RuntimeError)) throw error
+        const trap = new DataView(wasm.memory.buffer, wasm.__blood_last_trap_ptr() >>> 0, 16)
+        const kind = trap.getUint32(0, true) & 0x7f
+        if (kind === 7 || kind === 11 || kind === 13)
+          throw new DisplayError('Blood Browser ran out of memory on this page. Try reloading it.')
+        throw new DisplayError('Blood Browser stopped while processing the page.' + (kind ? ' Blood trap ' + kind + '.' : ''))
+      }
     },
     input(event){
       if (event.type === 'resize') {
