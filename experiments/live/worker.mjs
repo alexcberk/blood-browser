@@ -32,7 +32,7 @@ async function boot(id) {
     const response = await fetch('/guest/vendor/' + file, { signal: AbortSignal.timeout(45000) })
     if (!response.ok) throw Error('Missing ' + file)
     return new Uint8Array(await response.arrayBuffer())
-  }, spawnCa(), driverSource(navigator.gpu))
+  }, spawnCa(), driverSource(navigator.gpu,false,true))
   net = spawnNet(wispBackend, { policyBackend, log: msg => {
     if (/^refused DNS [a-z0-9.-]{1,128}$/.test(msg)) diagnostic(msg)
   } })

@@ -17,7 +17,7 @@ async function boot(id){
   ])
   const net = spawnNet(wispBackend,{policyBackend,log:msg=>{if (/^refused DNS [a-z0-9.-]{1,128}$/.test(msg)) status(msg)}})
   port = createPort({module,net,gpu:navigator.gpu,url:gameURL(id),font,...trust,width:960,height:600,
-    frame:pixels=>postMessage({pixels},[pixels]),status})
+    frame:pixels=>postMessage({pixels},[pixels]),status,diagnostics:true})
   postMessage({status:'Opening Spawn in Blood'})
   await port.run()
 }

@@ -3,13 +3,22 @@ import { spawnNet, spawnTrust } from './net.js'
 import { wispBackend, policyBackend } from './transport.mjs'
 import { RELAY_PATH } from './hosts.js'
 
+const utf8 = new TextEncoder()
+
 // The supervisor accepts one frame per request. Ack after the previous
 // frame has been delivered and the next input is ready.
 export function frameSession(start, viewport, frameLimit) {
-  const {width,height} = viewport
-  const size = width*height*4
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 ||
-      width>960 || height>640 || size>frameLimit) throw Error('Invalid live page size.')
+  let width, height, size
+  function resize(view) {
+    const {width:w, height:h} = view
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w<300 || h<180 ||
+        w>1152 || h>960 || w*h>403200 || w*h*4>frameLimit)
+      throw Error('Invalid live page size.')
+    width=w
+    height=h
+    size=w*h*4
+  }
+  resize(viewport)
   let pending, failure, port
   function wait() {
     if (failure) throw failure
@@ -27,20 +36,43 @@ export function frameSession(start, viewport, frameLimit) {
     if (failure) return
     if (!pending || !(pixels instanceof ArrayBuffer) || pixels.byteLength!==size)
       return fail(Error('Unexpected live page frame.'))
+    if (document) {
+      const address = utf8.encode(document.url).length
+      const title = utf8.encode(document.title).length
+      if (address>8192 || title>768 || size+address+title>frameLimit)
+        return fail(Error('The renderer exceeded its display grant.'))
+    }
     const {resolve} = pending
     pending=undefined
-    resolve({...document,width,height,pixels,content:new Uint8Array()})
+    resolve({...document,width,height,pixels,content:new Uint8Array(),hover:true})
   }
   port=start(frame)
   const first=wait()
   port.run().then(()=>fail(Error('The live session ended.')),
     ()=>fail(Error('Blood could not finish the live page.')))
+  function dispatch(event) {
+    const {type} = event
+    if (type === 'resize') resize(event)
+    if (type.startsWith('pointer')) {
+      // The current Blood display has one mouse. Ignore additional contacts.
+      if (event.primary !== false)
+        port.input({...event,type:type.slice(7),pressed:type==='pointerdown'||type==='pointermove'})
+    } else if (type === 'key' || type === 'click') {
+      if (type === 'key') {
+        port.input({...event,type:'keydown'})
+        port.input({...event,type:'keyup'})
+      } else {
+        port.input({...event,type:'down',pressed:true})
+        port.input({...event,type:'up',pressed:false})
+      }
+    } else if (type!=='tick') port.input(event)
+  }
   return {
     first,
     input(event) {
       const result=wait()
       try {
-        if (event.type!=='tick') port.input(event)
+        dispatch(event)
         port.ack()
       } catch(error) { fail(error) }
       return result
@@ -50,8 +82,8 @@ export function frameSession(start, viewport, frameLimit) {
 }
 
 export async function spawnPage(url,viewport,frameLimit,asset) {
-  if (!navigator.gpu || !WebAssembly.Suspending || !WebAssembly.promising)
-    throw Error('Live Spawn requires WebGPU and WebAssembly JSPI.')
+  if (!navigator.gpu || !WebAssembly.Suspending || !WebAssembly.promising || !globalThis.WebTransport)
+    throw Error('Live Spawn needs WebGPU, WebTransport and WebAssembly JSPI. Try a desktop browser with those features.')
   const [module,font] = await Promise.all([
     WebAssembly.compileStreaming(asset('spawn.wasm')),
     asset('web.ttf').then(r=>r.arrayBuffer()).then(b=>new Uint8Array(b)),

@@ -4,7 +4,14 @@
 set -euo pipefail
 args=()
 for arg in "$@"; do
-  if [[ $arg == stack-size=* ]]; then arg=stack-size=16777216; fi
+  # Keep the final link within a laptop's memory budget.
+  case "$arg" in
+    stack-size=*) arg=stack-size=16777216 ;;
+    --lto-O*|-O*|--lto-CGO*) continue ;;
+    --thinlto-jobs=*) arg=--thinlto-jobs=4 ;;
+  esac
   args+=("$arg")
 done
-exec "${WASM_LINKER:?}" "${args[@]}" --max-memory=1073741824
+# The page budget accounts for live objects. The Wasm allocator also
+# needs room for temporary uploads, freed blocks and its own metadata.
+exec "${WASM_LINKER:?}" "${args[@]}" --lto-O0 --lto-CGO0 -O0 --max-memory=1610612736

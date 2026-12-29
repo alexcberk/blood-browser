@@ -2,7 +2,7 @@ import { commandAPI } from './gpu-api.mjs'
 import { transportAPI } from './webtransport-api.mjs'
 
 // This function runs in each new Blood JS heap before any site script.
-function install(format, commands, transport) {
+function install(format, commands, transport, diagnostics) {
   const send = globalThis.__displayWrite, read = globalThis.__displayRead
   delete globalThis.__displayWrite
   delete globalThis.__displayRead
@@ -25,7 +25,7 @@ function install(format, commands, transport) {
       if (text.includes(word)) mark(word)
     }
   }
-  if (typeof globalThis.addEventListener === 'function') {
+  if (diagnostics && typeof globalThis.addEventListener === 'function') {
     if (typeof globalThis.document === 'object') {
       const kind = location.href === 'about:srcdoc' ? 'srcdoc' : location.protocol === 'about:' ? 'blank' :
         location.protocol === 'https:' ? 'https' : 'other'
@@ -175,7 +175,7 @@ function install(format, commands, transport) {
   send(json({ op: 'capability', secure, hardware: !!format, ready: navigator.gpu instanceof GPU }))
 }
 
-export function driverSource(gpu, transport = false) {
+export function driverSource(gpu, transport = false, diagnostics = false) {
   const format = JSON.stringify(gpu?.getPreferredCanvasFormat() ?? null)
-  return '(' + install.toString() + ')(' + format + ',(' + commandAPI.toString() + '),(' + (transport ? transportAPI.toString() : 'null') + '));'
+  return '(' + install.toString() + ')(' + format + ',(' + commandAPI.toString() + '),(' + (transport ? transportAPI.toString() : 'null') + '),' + !!diagnostics + ');'
 }

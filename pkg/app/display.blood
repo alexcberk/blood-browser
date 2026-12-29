@@ -27,6 +27,25 @@ priv fn display_send(kind: u32, owner: u32, text: str, data: [u8]) -> bool needs
 
 priv fn display_input(mut p: web.Page, v: std.json.Value) {
     let kind = j_str(v, "type")
+    if kind == "resize" {
+        let w = j_num(v, "width", 0.0).to_f32()
+        let h = j_num(v, "height", 0.0).to_f32()
+        if w < 300.0 || w > 1152.0 || h < 180.0 || h > 960.0 || w*h > 614400.0 { return }
+        if p.host.o.width == w && p.host.o.height == h { return }
+        p.host.enter(p.top)
+        p.host.o.width = w
+        p.host.o.height = h
+        p.host.view.size = base.Size { w, h }
+        p.host.view.phone_dirty = true
+        p.host.view.css.media = web.media_of(p.host.o, p.host.view.size)
+        p.host.view.sheets_dirty = true
+        p.host.view.layout_dirty = true
+        if p.open_heap(p.top) is .Some(doc) {
+            web.user_resized(mut p.runtimes[doc.ix])
+            p.close_heap(doc)
+        }
+        return
+    }
     if kind is "keydown" | "keyup" {
         let key = j_str(v, "key")
         let code = j_str(v, "code")

@@ -6,7 +6,7 @@ import { spawnHost } from './hosts.js'
 import { transportDevice } from './webtransport-device.mjs'
 
 const utf8 = new TextEncoder(), decoder = new TextDecoder('utf-8',{fatal:true})
-export function createPort({ module, net, gpu, url, font, ca, width, height, frame, status }) {
+export function createPort({ module, net, gpu, url, font, ca, width, height, frame, status, diagnostics }) {
   const target = new URL(url)
   if (target.protocol !== 'https:' || target.port || target.username || target.password ||
       target.href.length > 8192 || !spawnHost(target.hostname)) throw Error('Unsupported address.')
@@ -30,7 +30,7 @@ export function createPort({ module, net, gpu, url, font, ca, width, height, fra
     enqueue(header)
     if (bytes) enqueue(bytes)
   }
-  const graphics = displayGPU(gpu,respond,status)
+  const graphics = displayGPU(gpu,async (...args)=>respond(...args),status)
   const quic = typeof globalThis.WebTransport === 'function'
     ? transportDevice(globalThis.WebTransport,respond,status) : null
   function output(kind,owner,ptr,size,start,length) {
@@ -117,7 +117,7 @@ export function createPort({ module, net, gpu, url, font, ca, width, height, fra
     view(pointer,bytes.byteLength).set(bytes)
     return [pointer,bytes.byteLength]
   }
-  const driver = utf8.encode(driverSource(gpu,!!quic))
+  const driver = utf8.encode(driverSource(gpu,!!quic,diagnostics))
   const args = [...copy(utf8.encode(target.href)),...copy(font),...copy(ca),...copy(driver),width,height]
   return {
     async run() {
@@ -125,7 +125,13 @@ export function createPort({ module, net, gpu, url, font, ca, width, height, fra
       const result = await WebAssembly.promising(wasm.browser_run)(...args)
       if (!closed) throw Error('Blood stopped at page operation '+result+'.')
     },
-    input(event){ enqueue(encode(2,0,JSON.stringify(event))) },
+    input(event){
+      if (event.type === 'resize') {
+        width = event.width
+        height = event.height
+      }
+      enqueue(encode(2,0,JSON.stringify(event)))
+    },
     ack(){ ack = true },
     close(){
       if (closed) return

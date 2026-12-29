@@ -23,7 +23,7 @@ pub fn call(address: [u8], font: [u8], ca: [u8], driver: [u8], width: u32, heigh
 priv fn render(address: [u8], font: [u8], ca: [u8], driver: [u8], width: u32, height: u32) -> u32 needs {
     Display, BrowserHost, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.TlsRoots
 } {
-    if width < 300 || width > 960 || height < 180 || height > 640 { return 1 }
+    if width < 300 || width > 1152 || height < 180 || height > 960 || width*height > 614400 { return 1 }
     if font.len == 0 || font.len > 262144 || ca.len == 0 || ca.len > 1048576 || driver.len > 524288 { return 2 }
     if address.len == 0 || address.len > 8192 { return 3 }
     let url = std.text.from_utf8_slice(address) ?? return 3
