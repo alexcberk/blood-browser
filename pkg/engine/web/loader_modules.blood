@@ -148,6 +148,14 @@ priv fn import_request(mut h: Host, url: str, json: bool) -> u32 {
     ix
 }
 
+priv fn dispatch_import(mut p: Page, ix: u32) -> bool {
+    if !p.host.view.scripts.items[ix].importing || !runnable(p.host.view.scripts, ix) { return false }
+    let opens = p.host.view.scripts.opens
+    let _ = dispatch(mut p, .Script(ix))
+    if p.host.view.scripts.opens == opens { p.host.view.scripts.items[ix].importing = false }
+    true
+}
+
 // JS trees are transferred without copying. JSON is decoded but not parsed
 // by the HTML loader; the JS linker builds its synthetic default export.
 priv fn module_text(mut h: Host, url: str, json: bool) -> Option<str> {

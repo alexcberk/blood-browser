@@ -286,7 +286,7 @@ priv fn stop_workers_of(mut h: Host, doc: u32) {
 
 priv fn install_worker(mut rt: js.Runtime) {
     install_bindings(mut rt, true)
-    rt.module_loader = .Some(js.ModuleLoader { load: worker_dependency })
+    rt.module_loader = .Some(js.ModuleLoader { load: worker_dependency, request: .Some(import_request) })
     let cls = rt.host.platform.realm.worker_cls
     let p = prototype(mut rt, cls)
     let g = rt.global()

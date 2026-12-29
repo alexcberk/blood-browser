@@ -6,6 +6,11 @@ namespace web
 priv enum WorkerLoad { Entry, Classic, Module, Json }
 priv struct WorkerText { source:str, muted:bool = false }
 
+priv fn worker_credentials(w: WorkerInfo) -> net.Credentials {
+    if !w.module { return .SameOrigin }
+    match w.credentials { .Omit => .Omit, .Include => .Include, _ => .SameOrigin }
+}
+
 priv fn worker_javascript(mime:str) -> bool {
     if mime.is_empty() { return false }
     classic_type(mime) || mime is "application/x-ecmascript" | "text/x-ecmascript" | "text/javascript1.0" |
@@ -81,9 +86,7 @@ priv fn worker_source(mut h: Host, address: str, kind: WorkerLoad, hook:Option<S
     if h.io.waker.is_none() || !(url.starts_with("https://") || url.starts_with("http://")) { return .None }
     if kind is .Entry && fetch_origin(url) != origin { return .None }
     if kind is .Classic && origin.starts_with("https:") && url.starts_with("http:") { return .None }
-    let credentials: net.Credentials = if kind is .Classic { .Include }
-        else if worker.module { match worker.credentials { .Omit => .Omit, .Include => .Include, _ => .SameOrigin } }
-        else { .SameOrigin }
+    let credentials: net.Credentials = if kind is .Classic { .Include } else { worker_credentials(worker) }
     let mode: net.Mode = match kind { .Entry => .SameOrigin, .Classic => .NoCors, _ => .Cors }
     let dest: net.Dest = if kind is .Entry { .Worker } else { .Script }
     let referrer = if h.doc.url.starts_with("blob:") { "$origin/" } else { h.doc.url.clone() }
@@ -148,6 +151,7 @@ pub fn WorkerGlobalScope_import_scripts(mut rt: js.Runtime, urls: Vec<str>) fail
 }
 
 priv fn worker_dependency(mut h: Host, url: str, json: bool) -> Option<str> {
+    if json && module_text(mut h,url,json) is .Some(s) { return .Some(s.clone()) }
     let .Some(text) = worker_source(mut h,url,if json { .Json } else { .Module },.None) else { return .None }
     .Some(text.source.clone())
 }

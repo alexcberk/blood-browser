@@ -147,6 +147,19 @@ priv fn request_script(mut h: Host, ix: u32, url: str, module: bool) {
         req.mode = .Cors
         if node.is_none() || attr_or_empty(h.doc, node, base.atom.CROSSORIGIN) != "use-credentials" { req.credentials = .SameOrigin }
     }
+    let worker = h.platform.realm.worker_ix
+    if worker < h.platform.workers.len() {
+        let policy = h.platform.workers[worker].policy_origin.clone()
+        if !csp_url_from(mut h, "script-src", url, net.csp_origin(policy) ?? net.CspOrigin {}, base.NO_NODE, false, false) {
+            h.view.scripts.items[ix].state = .Failed
+            return
+        }
+        req.referrer = requesting_page(h.doc)
+        req.referer_policy = "no-referrer"
+        req.worker_policy = worker_redirect_policy(h, policy)
+        req.timeout_ms = 5000
+        req.credentials = worker_credentials(h.platform.workers[worker])
+    }
     let id = h.request(move req, .Script(ix))
     if module { data_request(mut h, id) }
 }
@@ -156,6 +169,11 @@ priv fn script_response(mut h: Host, ix: u32, status: u16, kind: str, bytes: [u8
     let mime = essence(kind)
     let strict = module || (head is .Some(hd) && lower(header(hd, "x-content-type-options")) == "nosniff")
     let json = h.view.scripts.items[ix].json
+    if h.platform.realm.worker_ix < h.platform.workers.len() && (status < 200 || status >= 300 || bytes.len() > 8388608 ||
+        (head is .Some(hd) && hd.opaque) || !worker_mime(if json { .Json } else { .Module },mime)) {
+        h.view.scripts.items[ix].state = .Failed
+        return
+    }
     let valid = if json { mime == "application/json" || mime == "text/json" || mime.ends_with("+json") }
         else { mime != "" && classic_type(mime) }
     // Servers send scripts as text/html, and browsers run them. These types they don't.
@@ -225,6 +243,17 @@ priv fn script_tasks(mut p: Page) -> bool {
         if p.host.documents() >= p.host.sweep_at { sweep_documents(mut p) }
         p.host.enter(doc)
         doc += 1
+        // Worker documents have no parser phase. Their imports still need
+        // the network pump to finish before the import promise can settle.
+        let worker = p.host.platform.realm.worker_ix
+        if worker < p.host.platform.workers.len() {
+            if !p.host.platform.workers[worker].stopped && !p.host.view.retired {
+                for i in 0..p.host.view.scripts.items.len() {
+                    if dispatch_import(mut p,i.to_u32()) { changed = true }
+                }
+            }
+            continue
+        }
         if p.host.view.retired || p.host.view.phase is .Failed | .Requested | .Empty { continue }
         if run_script_urls(mut p) { changed = true }
         if due_scripts(mut p) { changed = true }
@@ -268,11 +297,9 @@ priv fn script_tasks(mut p: Page) -> bool {
         let waiting = false
         for i in 0..p.host.view.scripts.items.len() {
             if p.host.view.scripts.opens != opens { break }
-            if p.host.view.scripts.items[i].importing && runnable(p.host.view.scripts, i.to_u32()) {
-                let _ = dispatch(mut p, .Script(i.to_u32()))
+            if dispatch_import(mut p,i.to_u32()) {
                 changed = true
                 if p.host.view.scripts.opens != opens { break }
-                p.host.view.scripts.items[i].importing = false
             }
             let order = p.host.view.scripts.items[i].order
             if p.host.view.scripts.items[i].ran || !(order is .Async | .Ordered) { continue }
