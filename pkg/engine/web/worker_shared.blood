@@ -71,32 +71,58 @@ priv fn permits_shared_memory(h: Host) -> bool {
 /// while executing. The page owns them between tasks and during frame switches.
 priv struct SharedBlock {
     owner: u32
+    maximum: u32 = NO_SLOT
     data: Vec<u8> = []
 }
 priv struct SharedSlot {
     block: u32
     index: u32
     root: js.Root
+    accounted: u64
+}
+
+const SHARED_LIMIT: u64 = 67108864
+
+/// Reserve actual growth once per backing store, including growth through
+/// an alias. A buffer local to one heap is charged when it is first sent.
+pub fn reserve_shared_growth(mut rt: js.Runtime, b: js.Value, extra: u64) -> bool {
+    if atomic_block(rt,b).is_none() { return true }
+    if extra > SHARED_LIMIT - rt.host.platform.shared_bytes { return false }
+    rt.host.platform.shared_bytes += extra
+    true
 }
 
 priv fn exchange_blocks(mut rt: js.Runtime) {
-    for slot in rt.host.dom.shared_slots {
+    let growth: u64 = 0
+    for slot in mut rt.host.dom.shared_slots {
+        // Our own grow() already charged this heap. On reentry only
+        // account for bytes a different owner added since the last turn.
+        let here = rt.buffers[slot.index].len()
+        let incoming = rt.host.platform.blocks[slot.block].data.len()
+        slot.accounted = std.num.max(slot.accounted,here)
+        if incoming > slot.accounted {
+            growth += incoming - slot.accounted
+            slot.accounted = incoming
+        }
         std.mem.swap(mut rt.buffers[slot.index], mut rt.host.platform.blocks[slot.block].data)
     }
+    if growth > 0 { rt.buffer_bytes += growth; rt.charge(growth) }
 }
 
 priv fn send_block(mut rt: js.Runtime, b: js.Value) -> u32 fails { js.Throw } {
-    if !can_send_shared(rt.host) || !rt.hidden(b,1).is_undefined() { fail clone_error(mut rt) }
+    if !can_send_shared(rt.host) { fail clone_error(mut rt) }
     let index = rt.hidden(b,0).ix()
     for slot in rt.host.dom.shared_slots { if slot.index == index { return slot.block } }
     let n = rt.buffers[index].len()
     let block = rt.host.platform.blocks.len().to_u32()
-    if block >= 512 || rt.host.platform.shared_bytes + n > 67108864 { fail clone_error(mut rt) }
+    if block >= 512 || rt.host.platform.shared_bytes + n > SHARED_LIMIT { fail clone_error(mut rt) }
     let owner = sharing_document(rt.host)
-    rt.host.platform.blocks.push(SharedBlock { owner })
+    let max = rt.hidden(b,1)
+    let maximum = if max.is_undefined() { NO_SLOT } else { max.as_num().to_u32() }
+    rt.host.platform.blocks.push(SharedBlock { owner, maximum })
     rt.host.platform.shared_bytes += n
     let root = rt.root(b)
-    rt.host.dom.shared_slots.push(SharedSlot { block, index, root })
+    rt.host.dom.shared_slots.push(SharedSlot { block, index, root, accounted:n })
     block
 }
 
@@ -115,11 +141,13 @@ priv fn receive_block(mut rt: js.Runtime, block: u32) -> js.Value fails { js.Thr
     let size = rt.host.platform.blocks[block].data.len()
     if size + rt.buffer_bytes > rt.heap_limit { fail clone_error(mut rt) }
     let result = js.wasm_buffer(mut rt,0,true)?
+    let maximum = rt.host.platform.blocks[block].maximum
+    if maximum != NO_SLOT { rt.set_hidden(result,1,js.Value.uint(maximum.to_u64())) }
     let index = rt.hidden(result,0).ix()
     std.mem.swap(mut rt.buffers[index], mut rt.host.platform.blocks[block].data)
     rt.buffer_bytes += size
     rt.charge(size)
     let root = rt.root(result)
-    rt.host.dom.shared_slots.push(SharedSlot { block, index, root })
+    rt.host.dom.shared_slots.push(SharedSlot { block, index, root, accounted:size })
     result
 }

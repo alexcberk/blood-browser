@@ -236,6 +236,7 @@ priv fn buffer_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } 
             rt.buffer_bytes -= old - size
         } else {
             check_buffer_size(mut rt, size - old)?
+            if shared && !web.reserve_shared_growth(mut rt,o,size-old) { fail rt.range_error("Shared memory limit") }
             rt.buffers[i].reserve_u8(size - old)
             for j in old..size { rt.buffers[i].push(0) }
             rt.buffer_bytes += size - old

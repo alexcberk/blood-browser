@@ -15,6 +15,7 @@ pub fn wasm_buffer(mut rt: Runtime, n: u64, shared: bool) -> Value fails { Throw
 
 pub fn wasm_grow(mut rt: Runtime, old: Value, add: u64) -> Value fails { Throw } {
     check_buffer_size(mut rt,add)?
+    if rt.hidden(old,2) == TRUE && !web.reserve_shared_growth(mut rt,old,add) { fail rt.range_error("Shared memory limit") }
     let i = rt.hidden(old,0).ix()
     rt.buffers[i].reserve_u8(add)
     for _ in 0..add { rt.buffers[i].push(0) }
