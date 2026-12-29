@@ -2,7 +2,6 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { games, gameURL } from '../live/catalog.mjs'
 const src = dirname(fileURLToPath(import.meta.url))
 const read = path => readFileSync(path, 'utf8')
 const write = (path, text) => writeFileSync(path, text)
@@ -58,19 +57,6 @@ change(storage,cookie,`priv fn cookies(mut h: Host, line: str) -> str {
     h.io.jar.document_cookie(unix,h.doc.url,line,top,above)
 }`)
 for(const name of ['package','main']) write(port+name+'.blood',overlay(name+'.blood'))
-const entries = Object.keys(games).map((key,i)=>{
-  if (!/^[a-z0-9-]+$/.test(key)) throw Error('Invalid game slug')
-  return '        '+(i+1)+' => .Some("'+gameURL(key)+'")'
-})
-write(port+'projects.blood',`namespace berkweb
-
-pub fn project_url(project: u32) -> Option<str> {
-    match project {
-${entries.join('\n')}
-        _ => .None
-    }
-}
-`)
 function functions(path,names) {
   const source = read('pkg/app/'+path+'.blood')
   return names.map(name=>{

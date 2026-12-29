@@ -307,7 +307,10 @@ priv fn install_worker(mut rt: js.Runtime) {
     let key = rt.key("responseXML")
     let _ = try rt.delete(xhr,key)
     install_loop(mut rt, js.NULL)
-    rt.set_heap_limit(WORKER_HEAP_LIMIT)
+    // A graphics worker also owns the encoded commands and transferred assets.
+    // The page limit still covers all realms together.
+    let limit = if rt.host.graphics.driver.is_empty() { WORKER_HEAP_LIMIT } else { 3 * WORKER_HEAP_LIMIT }
+    rt.set_heap_limit(limit)
     install_shared_memory(mut rt)
     if rt.host.tools.zone is .Some(z) { rt.date_zone = z.clone() }
     tools_world(mut rt)

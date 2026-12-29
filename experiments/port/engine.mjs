@@ -2,12 +2,15 @@ import { streamImports } from './streams.mjs'
 import { displayGPU } from './device.mjs'
 import { driverSource } from './graphics.mjs'
 import { encode } from './wire.mjs'
-import { games } from './catalog.mjs'
+import { spawnHost } from './hosts.js'
 import { transportDevice } from './webtransport-device.mjs'
 
 const utf8 = new TextEncoder(), decoder = new TextDecoder('utf-8',{fatal:true})
-export function createPort({ module, net, gpu, project, font, ca, width, height, frame, status }) {
-  if (!Number.isInteger(project) || project < 1 || project > Object.keys(games).length) throw Error('Unknown project.')
+export function createPort({ module, net, gpu, url, font, ca, width, height, frame, status }) {
+  const target = new URL(url)
+  if (target.protocol !== 'https:' || target.port || target.username || target.password ||
+      target.href.length > 8192 || !spawnHost(target.hostname)) throw Error('Unsupported address.')
+  const document = {url:target.href, title:'', status:0, direct:true}
   const pending = []
   let queued = 0, closed = false, ack = false, lastFrame = -Infinity
   let wasm, turns = 0, first = true, error, processing = Promise.resolve()
@@ -36,12 +39,18 @@ export function createPort({ module, net, gpu, project, font, ca, width, height,
       if (length !== width*height*4 || length>960*640*4) throw Error('Invalid frame from Blood.')
       if (first) { first=false; status('First frame') }
       lastFrame = performance.now()
-      frame(view(start,length).slice().buffer)
+      frame(view(start,length).slice().buffer, document)
       return
     }
     if ((size>>>0)>1048576 || (length>>>0)>16777216) throw Error('Oversized device message.')
     const text = decoder.decode(view(ptr,size))
-    if (kind===3) { status(text); return }
+    if (kind===3) {
+      if (/^http [1-5]\d\d$/.test(text)) document.status = Number(text.slice(5))
+      status(text)
+      return
+    }
+    if (kind===4) { document.url = text || target.href; return }
+    if (kind===5) { document.title = text.slice(0,256); return }
     if (kind!==2 || !owner) throw Error('Invalid device message.')
     const command = JSON.parse(text), bytes = view(start,length).slice()
     if (quic && typeof command.op === 'string' && command.op.startsWith('wt:')) {
@@ -109,7 +118,7 @@ export function createPort({ module, net, gpu, project, font, ca, width, height,
     return [pointer,bytes.byteLength]
   }
   const driver = utf8.encode(driverSource(gpu,!!quic))
-  const args = [project,...copy(font),...copy(ca),...copy(driver),width,height]
+  const args = [...copy(utf8.encode(target.href)),...copy(font),...copy(ca),...copy(driver),width,height]
   return {
     async run() {
       status('Blood wasm32')

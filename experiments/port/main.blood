@@ -12,20 +12,22 @@ priv fn send(kind: u32, owner: u32, text: str, bytes: [u8]) needs { Display } {
 }
 
 @export("browser_run")
-pub fn call(project: u32, font: [u8], ca: [u8], driver: [u8], width: u32, height: u32) -> u32 {
+pub fn call(address: [u8], font: [u8], ca: [u8], driver: [u8], width: u32, height: u32) -> u32 {
     provide { Display, BrowserHost } {
         provide { PortRandom, PortNet, std.sys.Clock.Live, std.sys.Poll.Test, std.sys.Fs.Empty, std.sys.TlsRoots.Empty, std.sys.Process.Test } {
-            render(project,font,ca,driver,width,height)
+            render(address,font,ca,driver,width,height)
         }
     }
 }
 
-priv fn render(project: u32, font: [u8], ca: [u8], driver: [u8], width: u32, height: u32) -> u32 needs {
+priv fn render(address: [u8], font: [u8], ca: [u8], driver: [u8], width: u32, height: u32) -> u32 needs {
     Display, BrowserHost, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.TlsRoots
 } {
     if width < 300 || width > 960 || height < 180 || height > 640 { return 1 }
     if font.len == 0 || font.len > 262144 || ca.len == 0 || ca.len > 1048576 || driver.len > 524288 { return 2 }
-    let url = project_url(project) ?? return 3
+    if address.len == 0 || address.len > 8192 { return 3 }
+    let url = std.text.from_utf8_slice(address) ?? return 3
+    if !url.starts_with("https://") { return 3 }
     let source = std.text.from_utf8_slice(driver) ?? return 4
     let .Ok((io,port)) = move (try net.live(ca)) else { return 5 }
     defer net.close_port(move port)
@@ -91,6 +93,8 @@ priv fn render(project: u32, font: [u8], ca: [u8], driver: [u8], width: u32, hei
         }
         if frame {
             let shot = p.screenshot(web.ShotOptions {}) ?? return 7
+            send(4,0,p.host.doc.url,[])
+            send(5,0,p.title(),[])
             Display.output(1,0,[],shot.px)
             frame = false
         }

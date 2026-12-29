@@ -9,7 +9,7 @@ export function frameSession(start, viewport, frameLimit) {
   const {width,height} = viewport
   const size = width*height*4
   if (!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 ||
-      width>720 || height>560 || size>frameLimit) throw Error('Invalid live page size.')
+      width>960 || height>640 || size>frameLimit) throw Error('Invalid live page size.')
   let pending, failure, port
   function wait() {
     if (failure) throw failure
@@ -23,13 +23,13 @@ export function frameSession(start, viewport, frameLimit) {
     pending?.reject(error)
     pending=undefined
   }
-  function frame(pixels) {
+  function frame(pixels, document) {
     if (failure) return
     if (!pending || !(pixels instanceof ArrayBuffer) || pixels.byteLength!==size)
       return fail(Error('Unexpected live page frame.'))
     const {resolve} = pending
     pending=undefined
-    resolve({width,height,pixels,content:new Uint8Array()})
+    resolve({...document,width,height,pixels,content:new Uint8Array()})
   }
   port=start(frame)
   const first=wait()
@@ -49,7 +49,7 @@ export function frameSession(start, viewport, frameLimit) {
   }
 }
 
-export async function spawnPage(project,viewport,frameLimit,asset) {
+export async function spawnPage(url,viewport,frameLimit,asset) {
   if (!navigator.gpu || !WebAssembly.Suspending || !WebAssembly.promising)
     throw Error('Live Spawn requires WebGPU and WebAssembly JSPI.')
   const [module,font] = await Promise.all([
@@ -64,7 +64,7 @@ export async function spawnPage(project,viewport,frameLimit,asset) {
   const trust=await spawnTrust()
   const net=spawnNet(wispBackend,{policyBackend})
   try {
-    return frameSession(frame=>createPort({module,net,gpu:navigator.gpu,project,font,...trust,
+    return frameSession(frame=>createPort({module,net,gpu:navigator.gpu,url,font,...trust,
       width:viewport.width,height:viewport.height,frame,status:()=>{}}),viewport,frameLimit)
   } catch (error) { net.close(); throw error }
 }
