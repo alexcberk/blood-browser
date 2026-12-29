@@ -112,10 +112,16 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
     }
   }
   class GPUComputePipeline extends GPURenderPipeline {}
+  // A page may instrument each pass prototype independently. Re-entering a
+  // public method on the other prototype can send a wrapper back into itself.
+  function recordBindGroup(actions, index, group, offsets = [], start = 0, length = offsets.length - start) {
+    if (start < 0 || length < 0 || start + length > offsets.length) throw RangeError('Dynamic offset range')
+    actions.push(['group', index, group == null ? null : ref(group), Array.from(offsets).slice(start, start + length)])
+  }
   class GPUComputePassEncoder {
     constructor(list) { this.actions = list }
     setPipeline(pipeline) { this.actions.push(['computePipeline',ref(pipeline)]) }
-    setBindGroup(...args) { GPURenderPassEncoder.prototype.setBindGroup.apply(this,args) }
+    setBindGroup(index, group, ...rest) { recordBindGroup(this.actions, index, group, ...rest) }
     dispatchWorkgroups(...args) { this.actions.push(['dispatch', ...args]) }
     dispatchWorkgroupsIndirect(buffer, offset) { this.actions.push(['dispatchIndirect',ref(buffer),offset]) }
     end() { this.actions = null }
@@ -123,10 +129,7 @@ export function commandAPI({ GPUDevice, GPUQueue, refs, request, submit, id }) {
   class GPURenderPassEncoder {
     constructor(list) { this.actions = list }
     setPipeline(pipeline) { this.actions.push(['pipeline', ref(pipeline)]) }
-    setBindGroup(index, group, offsets = [], start = 0, length = offsets.length - start) {
-      if (start < 0 || length < 0 || start + length > offsets.length) throw RangeError('Dynamic offset range')
-      this.actions.push(['group', index, group == null ? null : ref(group), Array.from(offsets).slice(start, start + length)])
-    }
+    setBindGroup(index, group, ...rest) { recordBindGroup(this.actions, index, group, ...rest) }
     setStencilReference(value) { this.actions.push(['stencil',value]) }
     beginOcclusionQuery(index) { this.actions.push(['beginOcclusion',index]) }
     endOcclusionQuery() { this.actions.push(['endOcclusion']) }
