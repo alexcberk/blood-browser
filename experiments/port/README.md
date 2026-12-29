@@ -14,7 +14,7 @@ coreutils, Git, curl, shasum and tar. Set `BLOOD_CC` and `WASM_LINKER`
 to absolute paths if the Wasm tools are outside PATH. From this fork’s root:
 
 ```sh
-CI=1 timeout -k 8 1340 experiments/port/build "$PWD/spawn.wasm" </dev/null
+CI=1 timeout -k 8 850 experiments/port/build "$PWD/spawn.wasm" </dev/null
 ```
 
 Set `BLOOD_LANGUAGE_ARCHIVE` to the absolute path of a previously downloaded
@@ -23,10 +23,28 @@ The script checks the compiler version and pinned language archive, seals
 a sysroot with a working monotonic clock and checks the workspace lockfile.
 The temporary tree uses the same 32,768-word segmented heap as the
 BerkOS page engine. A collection after a native call can reclaim cells
-held during that call. Growing the heap adds blocks without copying
-older ones. The 16 MiB stack and
-1.5 GiB memory ceiling accommodate nested scripts and temporary GPU
-uploads. The ceiling is a limit on growth, not an up-front allocation.
+held during that call. When the current block fills, large arrays can
+reuse the longest free run even when many smaller runs were just freed.
+Growing the heap adds blocks without copying older ones. The 16 MiB
+stack and 1.5 GiB memory ceiling accommodate nested scripts and temporary
+GPU uploads. Memory grows on demand.
+
+## Workers and frames
+
+Dynamic imports use the page's asynchronous module loader. A worker has
+no HTML parser, so the event loop dispatches completed imports directly
+in the worker's realm. Entry points, imported scripts and redirects keep
+their worker origin, credential settings and script policies.
+
+Structured messages use the owning document and the object's cell index
+as a pair. A sender can transfer a same-origin frame's MessagePort even
+when the payload contains an object from that frame. The sender validates
+the transfer again after invoking JavaScript getters.
+
+An isolated page can share growable buffers with its dedicated workers.
+The active heap holds the bytes until the next task or frame switch.
+Each growth is charged once against the page's 64 MiB shared memory
+allowance. A receiving heap accounts for new bytes when it becomes active.
 
 ## Embedding
 

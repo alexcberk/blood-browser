@@ -6,7 +6,7 @@ export CI=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GH_PROMPT_DISABLED=1
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=''
 export GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
 export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=20'
-export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_JOBS=${BLOOD_JOBS:-5}
+export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_JOBS=${BLOOD_JOBS:-3}
 unset BLOOD_DB
 out=${1:?Provide the path for spawn.wasm}
 [[ $out == /* ]] || out=$PWD/$out
@@ -41,7 +41,7 @@ timeout -k 2 20 cp -R "$root"/{bench,tests,pkg,workspace.blood,package.lock} .
 timeout -k 2 12 node "$port/prepare.mjs"
 timeout -k 3 68 blood pkg fetch
 cmp "$root/package.lock" package.lock
-timeout -k 5 1100 blood build berkweb.call --target wasm32-unknown-unknown --emit cdylib --opt s -o "$work/spawn.wasm"
+timeout -k 5 760 blood build berkweb.call --target wasm32-unknown-unknown --emit cdylib --opt s -o "$work/spawn.wasm"
 timeout -k 2 8 cp "$work/spawn.wasm" "$out"
 chmod 0644 "$out"
 if [[ -n ${2:-} ]]; then
