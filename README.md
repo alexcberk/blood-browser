@@ -1,6 +1,6 @@
 # Blood Browser for BerkOS · Live Spawn
 
-[Unwrapped](https://alexcberk.com/browser/unwrapped) · [Berk Tanks](https://alexcberk.com/browser/tanks) · [Saber Budokai](https://alexcberk.com/browser/saber) · [BerkOS source](https://github.com/alexcberk/berkos-source)
+[Unwrapped](https://alexcberk.com/browser/unwrapped) · [Berk Tanks](https://alexcberk.com/browser/tanks) · [Saber Budokai](https://alexcberk.com/browser/saber) · [BerkOS source](https://github.com/alexcberk/berkos)
 
 This is the [Blood Browser v0.1.12](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12)
 port that runs live Spawn games on [alexcberk.com](https://alexcberk.com/).
@@ -9,7 +9,7 @@ worker. Blood runs the site's JavaScript and workers, handles TLS and
 WebSockets, and paints the page. The host supplies GPU and transport devices.
 
 - [Build the live engine](experiments/port/#building) and inspect its [Blood entry point](experiments/port/main.blood).
-- Follow the [WebGPU bridge](experiments/live/device.mjs), [restricted relay](experiments/live/relay.mjs) and [browser integration](https://github.com/alexcberk/berkos-source/blob/main/docs/checkpoints/games.md).
+- Follow the [WebGPU bridge](experiments/live/device.mjs), [restricted relay](experiments/live/relay.mjs) and [browser integration](https://github.com/alexcberk/berkos/blob/main/docs/checkpoints/games.md).
 - For everyday web pages and the local games, see the [berkos branch](https://github.com/alexcberk/blood-browser/tree/berkos/ports/berkos). The older [Linux adapter](experiments/live/) is kept for development.
 
 Live play needs WebGPU, WebTransport and WebAssembly JSPI in workers.

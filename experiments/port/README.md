@@ -56,7 +56,7 @@ allowance. A receiving heap accounts for new bytes when it becomes active.
 
 BerkOS stages [session.mjs](session.mjs), [engine.mjs](engine.mjs) and
 [streams.mjs](streams.mjs) alongside the display and network adapters
-in [live](../live). The [asset builder](https://github.com/alexcberk/berkos-source/blob/main/tools/browser/live-assets.mjs)
+in [live](../live). The [asset builder](https://github.com/alexcberk/berkos/blob/main/tools/browser/live-assets.mjs)
 supplies `transport.mjs` from the Wisp and policy modules of unkernel
 8c60aa6. It adds a protocol callback to Wisp before opening each socket,
 including reconnects. It also copies the browser’s
